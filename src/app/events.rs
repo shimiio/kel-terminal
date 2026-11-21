@@ -146,9 +146,14 @@ impl ApplicationHandler<UserEvent> for App {
                     self.release_switcher();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.on_key(event)
-            }
+            // Not the presses winit makes up as the window gets focus, one for each key held
+            // then: back by Alt+Tab, that would be a Tab for the shell (a path in PowerShell).
+            // Alt and Ctrl still count, `ModifiersChanged` brings them.
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed => self.on_key(event),
             WindowEvent::MouseWheel { delta, .. } => self.on_mouse_wheel(delta),
             WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position),
             WindowEvent::CursorLeft { .. } => {
