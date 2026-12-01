@@ -224,6 +224,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.peek();
+        self.edge_scroll();
         // Ctrl held long enough after Ctrl+Tab: the list of tabs shows.
         if let Some(switcher) = &mut self.switcher
             && !switcher.shown
@@ -254,10 +255,12 @@ impl ApplicationHandler<UserEvent> for App {
             self.request_redraw();
         }
         // Sleep until the next event, or until it's time to blink (or to open the
-        // sidebar, the mouse resting on the sidebar button, to end a flash, or to
-        // take "copied" away), whichever comes first.
+        // sidebar, the mouse resting on the sidebar button, to end a flash, to
+        // take "copied" away, or to scroll a selection dragged past the text),
+        // whichever comes first.
         let wake = [
             self.burger_since.map(|since| since + PEEK_DELAY),
+            self.selecting.and_then(|s| s.edge).map(|edge| edge.next),
             self.flash_until,
             self.copied.map(|(_, until)| until),
             self.bar_until,

@@ -3,8 +3,8 @@
 //! that asked for the mouse.
 
 use super::{
-    App, BAR_TIME, By, DOUBLE_CLICK, PEEK_DELAY, Selecting, Selection, SidebarDrag, TAB_DRAG_START,
-    TabDrag,
+    App, BAR_TIME, By, DOUBLE_CLICK, EDGE_SPEED, EDGE_TICK, Edge, PEEK_DELAY, Selecting, Selection,
+    SidebarDrag, TAB_DRAG_START, TabDrag,
 };
 use crate::card::Target;
 use crate::keys::{self, Action};
@@ -179,7 +179,29 @@ impl App {
             return;
         }
 
-        if self.selecting.is_some() {
+        if let Some(selecting) = &mut self.selecting {
+            // Above the text or below it (out of the window too: it still gets
+            // the mouse while the button is held): the view scrolls on by
+            // itself, faster the further out (see `edge_scroll`).
+            let (top, bottom) = (text.y as f64, (text.y + text.h / cell_h * cell_h) as f64);
+            let beyond = if position.y < top {
+                position.y - top
+            } else if position.y >= bottom {
+                position.y - bottom + 1.0
+            } else {
+                0.0
+            };
+            selecting.edge = (beyond != 0.0).then(|| {
+                let edge = selecting.edge.unwrap_or(Edge {
+                    beyond: 0.0,
+                    next: Instant::now(),
+                    rest: 0.0,
+                });
+                Edge {
+                    beyond: beyond as f32,
+                    ..edge
+                }
+            });
             self.extend_selection();
         } else if moved
             && (self.mouse_button.is_some() || self.over_text() && self.program_takes_mouse())
@@ -192,13 +214,19 @@ impl App {
     /// The left button is held in the terminal: the selection goes on to the
     /// cell under the mouse. After the mouse moved, or the view scrolled under it.
     fn extend_selection(&mut self) {
-        let Some(Selecting { from, by }) = self.selecting else {
+        let Some(Selecting { from, by, edge }) = self.selecting else {
             return;
         };
-        let (row, col) = self.mouse_cell;
         let selection = {
             let grid = &self.tab().terminal.lock().unwrap().grid;
             let top = grid.first_visible_row();
+            // Above the text: from the top row's start; below it: to the last
+            // row's end. Whole lines, as the view scrolls on.
+            let (row, col) = match edge {
+                Some(edge) if edge.beyond < 0.0 => (0, 0),
+                Some(_) => (grid.rows() - 1, grid.cols() - 1),
+                None => self.mouse_cell,
+            };
             match by {
                 // Off the pressed cell: the selection starts. Back on it later:
                 // it stays, one cell, chosen on purpose.
@@ -216,6 +244,43 @@ impl App {
         };
         if selection != self.selection {
             self.selection = selection;
+            self.request_redraw();
+        }
+    }
+
+    /// A selection dragged past the text's top or bottom: every `EDGE_TICK`
+    /// the view scrolls on into the scrollback, or back down, and the selection
+    /// goes with it. The mouse held still out there keeps it going.
+    pub(super) fn edge_scroll(&mut self) {
+        let Some(cell_h) = self.renderer.as_ref().map(|r| r.cell_size().1 as f32) else {
+            return;
+        };
+        let Some(Selecting {
+            edge: Some(edge), ..
+        }) = &mut self.selecting
+        else {
+            return;
+        };
+        let now = Instant::now();
+        if now < edge.next {
+            return;
+        }
+        edge.next = now + EDGE_TICK;
+        // e.g. two rows out: 30 rows a second, 0.75 a tick.
+        let speed = EDGE_SPEED * (1.0 + edge.beyond.abs() / cell_h);
+        edge.rest += speed * EDGE_TICK.as_secs_f32();
+        let whole = edge.rest.trunc();
+        edge.rest -= whole;
+        // Up the view goes into the scrollback (`scroll_view` counts that way).
+        let lines = if edge.beyond < 0.0 { whole } else { -whole } as i32;
+        let moved = {
+            let grid = &mut self.tab().terminal.lock().unwrap().grid;
+            let before = grid.first_visible_row();
+            grid.scroll_view(lines);
+            grid.first_visible_row() != before
+        };
+        if moved {
+            self.extend_selection();
             self.request_redraw();
         }
     }
@@ -724,7 +789,11 @@ impl App {
                     By::Word(clicked) | By::Line(clicked) => Some(clicked),
                 };
                 let from = (top + cell.0, cell.1);
-                self.selecting = Some(Selecting { from, by });
+                self.selecting = Some(Selecting {
+                    from,
+                    by,
+                    edge: None,
+                });
                 self.request_redraw();
             }
             // A selection made with this press: copied now, with `copy_on_select`.

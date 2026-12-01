@@ -64,6 +64,11 @@ const SWITCHER_DELAY: Duration = Duration::from_millis(150);
 /// How long the mouse rests on the sidebar button before the sidebar opens by itself: long
 /// enough that passing over it on the way to a tab doesn't.
 const PEEK_DELAY: Duration = Duration::from_millis(400);
+/// A selection dragged past the text: how often the view moves on, and how
+/// many rows a second at the text's edge. Each cell's height further out adds
+/// as many again: 10 rows a second at the edge, 30 two rows out.
+const EDGE_TICK: Duration = Duration::from_millis(25);
+const EDGE_SPEED: f32 = 10.0;
 
 /// The selected area, from where the mouse was pressed to where it is now. (row, col)
 /// The rows are lasting ones (see `Grid::dropped`), not the view's: the
@@ -123,6 +128,19 @@ struct Selecting {
     /// The cell it was pressed on, by lasting row (as a `Selection`'s).
     from: (usize, usize),
     by: By,
+    /// The mouse is above the text or below it: the view scrolls by itself.
+    edge: Option<Edge>,
+}
+
+/// A selection dragged past the text's top or bottom (see `App::edge_scroll`).
+#[derive(Clone, Copy)]
+struct Edge {
+    /// How far past, in pixels: less than 0 above the text, more below it.
+    beyond: f32,
+    /// When the view moves next.
+    next: Instant,
+    /// Rows that don't add up to a whole one yet.
+    rest: f32,
 }
 
 /// What a drag selects: letters after one click, whole words after two (from
