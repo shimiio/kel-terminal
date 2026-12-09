@@ -49,6 +49,7 @@
 //!   starts and ends.
 //! - `tab`: one shell with its screen; `app` keeps a list of them.
 //! - `theme`: colors as programs ask for them, and the theme that turns them into pixels.
+//! - `window_place`: the window opens as it closed: maximized, or its size and place.
 
 pub mod app;
 pub mod ask;
@@ -86,3 +87,4 @@ pub mod start;
 pub mod tab;
 pub mod term;
 pub mod theme;
+pub mod window_place;

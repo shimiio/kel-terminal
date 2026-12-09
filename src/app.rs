@@ -39,6 +39,7 @@ use crate::sidebar::Sidebar;
 use crate::start::{self, Start};
 use crate::tab::{Tab, TabId};
 use crate::term::{Link, Terminal};
+use crate::window_place;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -319,6 +320,14 @@ pub struct App {
     last_click: Option<Instant>,
     /// The window is closing (see `close_window`): `about_to_wait` ends the event loop.
     quit: bool,
+    /// The window's place, kept as Kel closes (see `window_place`): maximized, and
+    /// its size and place when it isn't.
+    place: window_place::Place,
+    /// The window moved or changed size: `place` is updated once winit has told
+    /// it all (`about_to_wait`). Maximized, the move comes before the size, and
+    /// only the size says it's maximized: the move alone would keep the
+    /// maximized window's place.
+    place_changed: bool,
     /// `KEL_FRAMES=1`: how long frames take, on stderr.
     frames: crate::frames::FrameLog,
     /// Cmd+H on a Mac: hide Kel when the loop next can (it needs the loop).
@@ -581,6 +590,8 @@ impl App {
             cursor_icon: CursorIcon::Default,
             last_click: None,
             quit: false,
+            place: window_place::Place::default(),
+            place_changed: false,
             frames: crate::frames::FrameLog::from_env(),
             hide: false,
             pending_close: None,

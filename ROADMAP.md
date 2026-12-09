@@ -428,6 +428,9 @@ Settled:
         Linux): 11 here in ~11 ms, ~1 s after a reboot, so only at the first ←/→ on
         the font. Japanese ones (MS Gothic) draw `\` as `¥`: theirs, kept
   - Later: a theme, when themes are files; the shell from the ones found; the model
+- [x] The window opens as it closed: maximized, or its size and place
+      (`%APPDATA%\kel\window.toml`, written as Kel closes). Maximized, it keeps the size
+      before, which the button brings back; a place on no screen now isn't used
 - [ ] Split panes, like tmux inside Kel (tabs and nvim's own windows do for now)
 - [ ] Emoji in color (Segoe UI Emoji's COLR layers; now in the text's color)
 

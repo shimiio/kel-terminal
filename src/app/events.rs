@@ -5,11 +5,11 @@
 use super::{App, BLINK_INTERVAL, COLS, IconKey, PEEK_DELAY, ROWS, UserEvent};
 use crate::keys::{self, Action};
 use crate::renderer::{Chrome, Renderer, TabLabel};
-use crate::{glass, icons, logo};
+use crate::{glass, icons, logo, window_place};
 use std::rc::Rc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::{Icon, Window, WindowId};
@@ -27,6 +27,30 @@ impl ApplicationHandler<UserEvent> for App {
             .with_decorations(false)
             // See-through only from the start: Windows' glass needs it.
             .with_transparent(self.config.glass.on());
+        // As it closed last time (see `window_place`): its size, where it was,
+        // maximized. Else 80x24 cells, below, once the font says how big a cell is.
+        let saved = window_place::load();
+        let mut attrs = attrs;
+        if let Some(place) = saved {
+            if let Some((w, h)) = place.size() {
+                attrs = attrs.with_inner_size(PhysicalSize::new(w, h));
+            }
+            let screens: Vec<_> = event_loop
+                .available_monitors()
+                .map(|m| {
+                    (
+                        m.position().x,
+                        m.position().y,
+                        m.size().width,
+                        m.size().height,
+                    )
+                })
+                .collect();
+            if place.on_screen(&screens) {
+                attrs = attrs.with_position(PhysicalPosition::new(place.x, place.y));
+            }
+            attrs = attrs.with_maximized(place.maximized);
+        }
         #[cfg(target_os = "windows")]
         let attrs = {
             use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
@@ -71,11 +95,15 @@ impl ApplicationHandler<UserEvent> for App {
         let (cell_w, cell_h) = renderer.cell_size();
         self.window = Some(window.clone());
         let ui_scale = self.ui_scale();
-        let (w, h) = self
-            .config
-            .layout
-            .window_size(COLS * cell_w, ROWS * cell_h, ui_scale);
-        let _ = window.request_inner_size(PhysicalSize::new(w as u32, h as u32));
+        if saved.and_then(|place| place.size()).is_none() {
+            let (w, h) = self
+                .config
+                .layout
+                .window_size(COLS * cell_w, ROWS * cell_h, ui_scale);
+            let _ = window.request_inner_size(PhysicalSize::new(w as u32, h as u32));
+        }
+        self.place = saved.unwrap_or_default();
+        self.place_changed = true;
         self.renderer = Some(renderer);
         self.on_resize();
     }
@@ -130,7 +158,11 @@ impl ApplicationHandler<UserEvent> for App {
             // Alt+F4, or "Close window" in the taskbar.
             WindowEvent::CloseRequested => self.close_window(),
             WindowEvent::RedrawRequested => self.on_redraw(),
-            WindowEvent::Resized(_) => self.on_resize(),
+            WindowEvent::Resized(_) => {
+                self.place_changed = true;
+                self.on_resize();
+            }
+            WindowEvent::Moved(_) => self.place_changed = true,
             // The window moved to a display with another scale (or the setting changed).
             // Windows then resizes the window too, and `Resized` follows.
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -181,9 +213,19 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    /// Kel closes, whichever way: the window's place, for the next start.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            window_place::save(&self.place);
+        }
+    }
+
     /// Called when winit has handled all events and is about to sleep.
     /// We use it as the timer for the blinking cursor.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if std::mem::take(&mut self.place_changed) {
+            self.remember_place();
+        }
         if self.quit {
             event_loop.exit();
             return;
@@ -464,6 +506,27 @@ impl App {
     }
 
     /// Whether the window is minimized (only in the taskbar).
+    /// The window's place now, kept as Kel closes (see `window_place`). Not
+    /// minimized: the place it comes back to is the one before. Maximized:
+    /// the size and place it had before stay, the button brings them back.
+    fn remember_place(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        if self.minimized() {
+            return;
+        }
+        self.place.maximized = window.is_maximized();
+        if self.place.maximized {
+            return;
+        }
+        if let Ok(at) = window.outer_position() {
+            (self.place.x, self.place.y) = (at.x, at.y);
+        }
+        let size = window.inner_size();
+        (self.place.width, self.place.height) = (size.width, size.height);
+    }
+
     fn minimized(&self) -> bool {
         self.window
             .as_ref()
