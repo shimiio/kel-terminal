@@ -60,9 +60,18 @@ pub fn spawn_shell(
 /// - `TERM=xterm-256color` on Linux and macOS: programs look up the codes a
 ///   terminal knows in terminfo, by this name, and Kel knows xterm's. Started
 ///   from a terminal, Kel would pass on that one's `TERM`; from the menu, none.
+/// - `LESS=FRXK` on Windows, unless it's set already: Ctrl+C quits less, git's
+///   pager (`git log`). Without `K` it only beeps, and on Windows the shell
+///   doesn't wait for it to end: Ctrl+C reached git too, PowerShell showed its
+///   line, and less went on reading the keys with it: ↑ went to one or the
+///   other, a `:` came out at the bottom. `FRX` is what git gives less when
+///   `LESS` isn't set: it no longer sets it now.
 fn introduce_kel(cmd: &mut CommandBuilder) {
     if cfg!(unix) {
         cmd.env("TERM", "xterm-256color");
+    }
+    if cfg!(windows) && std::env::var_os("LESS").is_none() {
+        cmd.env("LESS", "FRXK");
     }
     cmd.env("TERM_PROGRAM", "kel");
     cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
