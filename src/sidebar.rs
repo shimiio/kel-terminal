@@ -29,8 +29,8 @@ use crate::layout::{Rect, scaled};
 /// Where `home` is, from the panel's top; where the projects start (their title
 /// above them); a row's height; the room before "Save" (a line goes there); the
 /// bottom, under the list, for the keys' hint. Pixels at 100%.
-const HOME_TOP: usize = 52;
-const LIST_TOP: usize = 120;
+const HOME_TOP: usize = 64;
+const LIST_TOP: usize = 132;
 const ROW_HEIGHT: usize = 32;
 const SAVE_GAP: usize = 16;
 const FOOTER: usize = 48;
@@ -144,9 +144,9 @@ impl Sidebar {
     }
 
     /// Where row `row` is in the sidebar `panel`, if it's shown. e.g. at 100%,
-    /// a panel from y = 8: `home` at 8 + 52; the projects at 8 + 120, 8 + 152…;
-    /// with 2 of them, "Save" at 8 + 120 + 64 + 16. Scrolled by 3, the 4th
-    /// project is the one at 8 + 120.
+    /// a panel from y = 8: `home` at 8 + 64; the projects at 8 + 132, 8 + 164…;
+    /// with 2 of them, "Save" at 8 + 132 + 64 + 16. Scrolled by 3, the 4th
+    /// project is the one at 8 + 132.
     pub fn row_rect(&self, panel: Rect, scale: f32, row: usize) -> Option<Rect> {
         let s = |n: usize| scaled(n, scale);
         let shown = self.shown();
@@ -388,17 +388,17 @@ mod tests {
         assert_eq!(sidebar.names(), ["web", "api", "kel", "notes"]);
         assert_eq!(sidebar.selected(), 1); // web, still chosen
         assert!(!sidebar.move_project(0, 4)); // no place 4
-        // Dragged to y: projects from 8 + 120, 32 high.
+        // Dragged to y: projects from 8 + 132, 32 high.
         let panel = Rect {
             x: 8,
             y: 8,
             w: 280,
             h: 600,
         };
-        assert_eq!(sidebar.project_slot(panel, 1.0, 130), 0);
-        assert_eq!(sidebar.project_slot(panel, 1.0, 200), 2);
-        assert_eq!(sidebar.project_slot(panel, 1.0, 50), 0); // above: the first
-        assert_eq!(sidebar.project_slot(panel, 1.0, 500), 3); // below: the last
+        assert_eq!(sidebar.project_slot(panel, 1.0, 142), 0);
+        assert_eq!(sidebar.project_slot(panel, 1.0, 212), 2);
+        assert_eq!(sidebar.project_slot(panel, 1.0, 62), 0); // above: the first
+        assert_eq!(sidebar.project_slot(panel, 1.0, 512), 3); // below: the last
     }
 
     #[test]
@@ -410,19 +410,19 @@ mod tests {
             w: 280,
             h: 600,
         };
-        // home at 60..92; projects at 128..160 and 160..192; the gap; "Save"
-        // at 208..240.
+        // home at 72..104; projects at 140..172 and 172..204; the gap; "Save"
+        // at 220..252.
         let at = |y| sidebar.row_at(panel, 1.0, 50, y);
-        assert_eq!(at(70), Some(0));
-        assert_eq!(at(130), Some(1));
-        assert_eq!(at(170), Some(2));
-        assert_eq!(at(200), None); // the gap
-        assert_eq!(at(220), Some(3));
-        assert_eq!(at(30), None); // the logo
-        assert_eq!(at(110), None); // the projects' title
+        assert_eq!(at(82), Some(0));
+        assert_eq!(at(142), Some(1));
+        assert_eq!(at(182), Some(2));
+        assert_eq!(at(212), None); // the gap
+        assert_eq!(at(232), Some(3));
+        assert_eq!(at(42), None); // the logo
+        assert_eq!(at(122), None); // the projects' title
         // A short panel: "Save" doesn't fit above the footer, it isn't there.
-        let short = Rect { h: 230, ..panel };
-        assert_eq!(sidebar.row_at(short, 1.0, 50, 220), None);
+        let short = Rect { h: 242, ..panel };
+        assert_eq!(sidebar.row_at(short, 1.0, 50, 232), None);
     }
 
     #[test]
@@ -430,7 +430,7 @@ mod tests {
         let names: Vec<String> = (0..10).map(|i| format!("p{i}")).collect();
         let mut sidebar = Sidebar::new(names.iter().map(|n| entry(n, false)).collect());
         // 400 high from 8: the footer at 360; under the projects "Save" and its
-        // gap, so they end by 312: from 128, 5 rows of 32 (128..288).
+        // gap, so they end by 312: from 140, 5 rows of 32 (140..300).
         let panel = Rect {
             x: 8,
             y: 8,
@@ -440,12 +440,12 @@ mod tests {
         sidebar.fit(panel, 1.0);
         assert_eq!(sidebar.hidden(), (0, 5));
         let at = |sidebar: &Sidebar, y| sidebar.row_at(panel, 1.0, 50, y);
-        assert_eq!(at(&sidebar, 130), Some(1)); // p0
-        assert_eq!(at(&sidebar, 290 + 16 + 4), Some(11)); // "Save", under the 5
+        assert_eq!(at(&sidebar, 142), Some(1)); // p0
+        assert_eq!(at(&sidebar, 300 + 16 + 4), Some(11)); // "Save", under the 5
         // The wheel: 3 down shows p3..p7, p3 at the top.
         assert!(sidebar.scroll_by(3));
         assert_eq!(sidebar.hidden(), (3, 2));
-        assert_eq!(at(&sidebar, 130), Some(4));
+        assert_eq!(at(&sidebar, 142), Some(4));
         assert!(sidebar.row_rect(panel, 1.0, 1).is_none()); // p0: out of view
         assert!(sidebar.scroll_by(-9)); // as far as it goes
         assert_eq!(sidebar.hidden(), (0, 5));
@@ -456,7 +456,7 @@ mod tests {
         sidebar.move_selection(-2);
         sidebar.fit(panel, 1.0);
         assert_eq!(sidebar.hidden(), (5, 0));
-        assert_eq!(at(&sidebar, 130 + 4 * 32), Some(10)); // p9, the last shown
+        assert_eq!(at(&sidebar, 142 + 4 * 32), Some(10)); // p9, the last shown
         // A project dragged above the list goes one place up, the list follows.
         assert_eq!(sidebar.project_slot(panel, 1.0, 20), 4);
         assert_eq!(sidebar.project_slot(panel, 1.0, 700), 9);
