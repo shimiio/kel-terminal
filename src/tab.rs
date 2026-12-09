@@ -180,7 +180,7 @@ impl Tab {
         let reader = master.try_clone_reader()?; // shell output comes out here
         // Our keys go in here. At start, ConPTY asks "where is the cursor?" (`ESC[6n`)
         // and shows nothing until the answer comes back through it (see `UserEvent::Reply`).
-        let writer = master.take_writer()?;
+        let writer = pty::writer(master.as_ref())?;
         let killer = child.clone_killer();
 
         let terminal = Arc::new(Mutex::new(terminal));

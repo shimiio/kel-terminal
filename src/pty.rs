@@ -7,7 +7,27 @@
 
 use crate::shell_integration;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::io::Write;
 use std::path::Path;
+
+/// Where our keys go into the shell: the master end, written to.
+///
+/// On Linux and macOS not portable-pty's `take_writer`: dropped (a tab closed, Kel
+/// quitting) it types a last Enter and Ctrl+D (the end of input), for a program
+/// reading lines to stop. But a program on screen then is told no Enter: in tmux they
+/// go to the pane you're in as keys, and its shell exits. Ours only lets go of the PTY: the
+/// shell is told by SIGHUP (`Tab::kill`), as by a terminal closed, and tmux detaches.
+pub fn writer(master: &dyn MasterPty) -> anyhow::Result<Box<dyn Write + Send>> {
+    #[cfg(unix)]
+    if let Some(fd) = master.as_raw_fd() {
+        use std::os::fd::BorrowedFd;
+        // SAFETY: `fd` is the master's own, open while `master` is; this makes it
+        // a copy of it (`dup`) of our own, which closes as the copy goes.
+        let own = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+        return Ok(Box::new(std::fs::File::from(own)));
+    }
+    master.take_writer()
+}
 
 /// Starts `shell` (e.g. "powershell.exe", or "pwsh.exe -NoLogo": its arguments
 /// too, see `shell::split`) in a new PTY of `rows` x `cols` cells,
@@ -142,6 +162,62 @@ fn display_language() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The writer let go types nothing: in tmux, the pane on screen would get an
+    /// Enter and Ctrl+D (its shell ends). A program reading keys one by one (raw, as
+    /// tmux) gets "ab" from the first writer and "c" from the next, nothing between.
+    #[cfg(unix)]
+    #[test]
+    fn a_writer_let_go_types_nothing() {
+        use std::io::Read;
+        use std::time::{Duration, Instant};
+
+        let size = PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let pair = native_pty_system().openpty(size).unwrap();
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.args(["-c", "stty raw -echo; echo ready; head -c 3 | od -An -c"]);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0; 256];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                let _ = send.send(buf[..n].to_vec());
+            }
+        });
+        let mut out = String::new();
+        let read_until = |what: &str, out: &mut String| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !out.contains(what) {
+                let left = end.saturating_duration_since(Instant::now());
+                let Ok(bytes) = receive.recv_timeout(left) else {
+                    break;
+                };
+                out.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        };
+        read_until("ready", &mut out);
+        assert!(out.contains("ready"), "{out:?}");
+
+        let mut first = writer(pair.master.as_ref()).unwrap();
+        first.write_all(b"ab").unwrap();
+        drop(first);
+        std::thread::sleep(Duration::from_millis(200));
+        writer(pair.master.as_ref())
+            .unwrap()
+            .write_all(b"c")
+            .unwrap();
+        read_until("c", &mut out);
+        let _ = child.kill();
+        let got = out.split("ready").nth(1).unwrap_or_default();
+        assert!(got.contains('c') && !got.contains(r"\n"), "{got:?}");
+    }
 
     #[test]
     fn lang_from_windows_language_names() {
