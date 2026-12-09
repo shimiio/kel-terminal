@@ -140,6 +140,8 @@ tab_height = 26   # a line of text needs less than a tab
 # wallpaper, Windows 11), "none" (solid). Applies after a restart.
 # Windows turns the blur off by itself at times (e.g. on battery): then the
 # glass is a plain color.
+# Linux: see-through with either effect; the blur is the desktop's (KDE's Blur
+# effect, Hyprland), GNOME has none. macOS: solid for now.
 [glass]
 effect = "acrylic"
 opacity = 0.8    # how much of the theme's colors cover the glass: 1 solid, 0 all glass

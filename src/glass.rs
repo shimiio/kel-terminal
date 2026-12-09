@@ -88,11 +88,13 @@ const GRAIN_STRENGTH: f32 = 10.0;
 /// The grain repeats every `TILE` pixels: too far apart to see it repeat.
 const TILE: usize = 256;
 
-/// Glass needs a system that can show it. Only Windows here: on macOS and Linux
-/// the window's alpha doesn't reach the screen (softbuffer draws it solid), so
-/// there the see-through colors would only darken the theme, and `finish` cost
-/// 47 ms a frame at a Retina display's size, for nothing.
-const SHOWS_GLASS: bool = cfg!(windows);
+/// Glass needs a system that can show it. Windows, and Linux: under X11 the window
+/// gets a visual with alpha (`with_transparent`), under Wayland its buffers have it
+/// (Kel's softbuffer, see vendor/README.md). Not macOS: there the window's alpha
+/// doesn't reach the screen (softbuffer draws it solid), so the see-through colors
+/// would only darken the theme, and `finish` cost 47 ms a frame at a Retina
+/// display's size, for nothing.
+const SHOWS_GLASS: bool = cfg!(any(windows, target_os = "linux"));
 
 impl Glass {
     pub fn on(&self) -> bool {
@@ -234,7 +236,9 @@ pub fn apply(window: &winit::window::Window, effect: Effect, background: u32) {
             Effect::Mica => window_vibrancy::apply_mica(window, Some(dark)),
         };
     }
-    // Linux and macOS: no blur yet, the see-through parts show what's behind as it is.
+    // Linux: the blur is the desktop's, if it blurs see-through windows (KDE's
+    // "Blur" effect, Hyprland's `decoration:blur`); else what's behind as it is.
+    // macOS: no glass (`SHOWS_GLASS`).
     #[cfg(not(target_os = "windows"))]
     let _ = (window, effect, background);
 }
@@ -271,8 +275,8 @@ mod tests {
         assert_eq!(see_through(0xffffff, 0), 0xff00_0000); // all glass
     }
 
-    /// Where the window can't show it: no glass, whatever the config says.
-    #[cfg(not(windows))]
+    /// Where the window can't show it (macOS): no glass, whatever the config says.
+    #[cfg(target_os = "macos")]
     #[test]
     fn no_glass_where_it_can_t_show() {
         assert!(!Glass::default().on());
@@ -280,7 +284,7 @@ mod tests {
         assert_eq!(Glass::default().theme(&theme), theme);
     }
 
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn glass_touches_only_the_background_and_frame() {
         let theme = Theme::default();
@@ -300,7 +304,7 @@ mod tests {
         assert_eq!(painted.palette, theme.palette);
     }
 
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_program_s_background() {
         let mut glass = Glass {

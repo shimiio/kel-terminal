@@ -484,9 +484,13 @@ What is Windows-only today:
       `ESC[L` / `ESC[M` / `ESC[S` / `ESC[T`, `ESC M`, save/restore cursor `ESC 7` / `ESC 8`,
       application cursor keys `ESC[?1h`, device attributes `ESC[c`; `TERM=xterm-256color`
       (measured: what nvim, htop and less send on Linux)
-- [ ] Glass on Linux and macOS: see-through at least (does softbuffer give the window
-      alpha there?); macOS can blur (NSVisualEffectView), KDE too. WSLg's windows can't
-      show it: try on a real Linux and the friend's Mac
+- [x] Glass on Linux: see-through, under X11 (a visual with alpha) and Wayland
+      (softbuffer's buffers `Argb8888`: a copy in `vendor/` until its next release);
+      the blur is the desktop's (KDE's Blur effect, Hyprland). WSLg's windows can't
+      show it: tried on a real Linux
+- [ ] Glass on macOS: softbuffer draws it solid there; and the blur
+      (NSVisualEffectView). KDE's blur asked for (`org_kde_kwin_blur`), not only
+      where the user turned it on
 - [x] macOS shell as a login shell (`-l`), as Terminal: `~/.zprofile`, Homebrew's PATH
 - [x] macOS shortcuts with Cmd (Cmd+T, Cmd+C/V, Cmd+1…9, Cmd+Shift+], Cmd+F, Cmd+B...);
       Ctrl is the shell's there. Cmd+Q, Cmd+H, Cmd+M Kel's own: winit's menu is off,

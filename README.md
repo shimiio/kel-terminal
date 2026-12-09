@@ -65,6 +65,9 @@ That puts `kel` in `~/.local/bin` and Kel in your apps menu, for you only (no su
 To update, the same with the new one; to remove, `./install.sh --uninstall`. Your
 config and projects stay in `~/.config/kel`.
 
+The glass is see-through on Linux too (X11 and Wayland); the blur behind it is your
+desktop's: KDE's Blur effect, Hyprland's `decoration:blur`. GNOME has none.
+
 ### macOS (preview)
 
 1. Download `Kel-macos.dmg` from the release (one app for Apple's chips and Intel's),

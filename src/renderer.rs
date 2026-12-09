@@ -860,6 +860,13 @@ impl Renderer {
 
         if self.glass.on() {
             self.glass.finish(&mut buffer, width);
+        } else if cfg!(target_os = "linux") {
+            // Wayland takes the top byte as alpha (vendor/README.md), and Kel's is
+            // how clear a pixel is, 0 for solid: all solid, or the window would be
+            // all clear. X11 without glass doesn't read it.
+            for pixel in buffer.iter_mut() {
+                *pixel |= 0xff00_0000;
+            }
         }
         buffer.present().unwrap();
     }
