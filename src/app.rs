@@ -420,6 +420,8 @@ impl App {
             problems.push(format!("{e:#}"));
             Config::default()
         });
+        // The config's keys: what's wrong in them is a problem too.
+        problems.extend(crate::keys::set_keys(&config.keys));
         // A font that isn't installed: the built-in one, and a line that says so.
         let fonts = font::load_family(&config.font).unwrap_or_else(|e| {
             problems.push(format!("{e:#}"));

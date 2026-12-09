@@ -333,8 +333,14 @@ Each one gets tried on screen first. Alternates with stage 8: one feature, one l
   - [x] `line_height`: frames and blocks reach the taller cell's edges, no gaps; and
         no more thin dark seam between two `█` (the font's soft edge), at any height
   - [x] `start_screen` on / off
-  - After the release: `[keys]` (your own shortcuts; Cmd on macOS), themes as files
-    (`theme = "tokyo-night"`), the window remembering its size
+  - [x] `[keys]`: an action's own keys, by its name (`new_tab = "Ctrl+T"`, several in
+        [ ], `"none"`: the key goes to the program). A key taken from another action
+        leaves it; a wrong name, a key two actions take, or one that types (a letter
+        alone) is shown in red, the rest applies. The palette and the help show the keys
+        as they are. A table of chords per system (`shortcuts`), no more `match`es
+  - [x] The window remembering its size (see After the release)
+  - After the release: themes as files (`theme = "tokyo-night"`); a panel that takes a
+    key as you press it, for `[keys]`
 - [x] More places that read better solid (as under lazygit): every full-screen program
       already; of the normal screen's, `solid_for` in `[glass]`, AI helpers by default
       (claude, codex, gemini, aider, opencode, copilot, crush), more added as they come

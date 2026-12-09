@@ -217,6 +217,23 @@ the cursor, the colors. Saved changes apply at once.
 Kel's look is yours to change there too: the title bar's buttons (always, on hover,
 never), lines and round corners, how see-through the glass is, every color.
 
+Kel's keys are yours too, in `[keys]`, by the action's name: the keys written there
+replace its own, `"none"` gives the key to the program in the tab.
+
+```toml
+[keys]
+new_tab = "Ctrl+T"              # not Ctrl+Shift+T
+find = ["Ctrl+Shift+F", "F3"]   # two
+ask = "none"                    # Ctrl+Shift+A goes to nvim
+```
+
+The actions: `new_tab` `close_tab` `next_tab` `previous_tab` `tab_1`…`tab_8` `last_tab`
+`move_tab_left` `move_tab_right` `edit_tab` `tab_list` `run_tab_command` `paste` `copy`
+`interrupt` `find` `ask` `sidebar` `home` `next_project` `previous_project`
+`edit_project` `close_project` `zoom_in` `zoom_out` `zoom_reset` `settings` `open_config`
+`palette` `help` `minimize` `quit` `hide`. The help (Ctrl+Shift+/) shows the keys as
+they are.
+
 A mistake in it shows in red in the tab bar, with the line and the reason, and Kel
 keeps the settings it had. To get the original file back, delete it and restart Kel.
 

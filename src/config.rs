@@ -8,11 +8,13 @@ use crate::ask::Ai;
 use crate::backdrop;
 use crate::glass::Glass;
 use crate::layout::Spacing;
+use crate::shortcuts::Keys;
 use crate::term::CursorShape;
 use crate::theme::Theme;
 use anyhow::Context;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -187,6 +189,23 @@ address = "127.0.0.1:11434"   # where Ollama answers
 # `Remove-Item -Name x`; there's no -Name.) If not, the model is told what
 # there is and asked once more. 0.3 s longer; false: the first answer, as it is.
 check = true
+
+# Kel's keys, by the action's name: the keys written here are its own, in place of
+# those it had. A key as the help shows it (Ctrl+Shift+/ shows them as they are now):
+# "Ctrl+Shift+T", "Ctrl+Alt+→", "F3". Several in [ ]. "none": no key, it goes to
+# the program in the tab (Ctrl+Shift+A to nvim). A key taken from another action
+# leaves it. A key is where it is on a US keyboard, whatever the layout types.
+# Ctrl+Alt with a letter is AltGr on many layouts, and types a letter there.
+[keys]
+# new_tab = "Ctrl+T"
+# find = ["Ctrl+Shift+F", "F3"]
+# ask = "none"
+#
+# The actions: new_tab close_tab next_tab previous_tab tab_1 ... tab_8 last_tab
+# move_tab_left move_tab_right edit_tab tab_list run_tab_command paste copy
+# interrupt find ask sidebar home next_project previous_project edit_project
+# close_project zoom_in zoom_out zoom_reset settings open_config palette help
+# minimize quit hide (a Mac's)
 "##;
 
 /// What the bell does: `bell` in the config.
@@ -240,6 +259,8 @@ pub struct Config {
     pub colors: Theme,
     /// The model asked for a command (see `ask`).
     pub ai: Ai,
+    /// Kel's keys changed: an action's name, its keys (see `shortcuts`).
+    pub keys: BTreeMap<String, Keys>,
 }
 
 impl Default for Config {
@@ -265,6 +286,7 @@ impl Default for Config {
             glass: Glass::default(),
             colors: Theme::default(),
             ai: Ai::default(),
+            keys: BTreeMap::new(),
         }
     }
 }

@@ -145,6 +145,21 @@ impl App {
             }
             self.request_redraw();
         }
+        // Kel's keys: the hints change with them (the palette's, the help's).
+        if new.keys != self.config.keys {
+            let errors = keys::set_keys(&new.keys);
+            if !errors.is_empty() {
+                // After the font's, if it has one.
+                error = Some(
+                    error
+                        .into_iter()
+                        .chain(errors)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                );
+            }
+            self.request_redraw();
+        }
         // Another picture: shown at once, if the start screen is up.
         // Turned off: it goes now.
         let backdrop = new.backdrop != self.config.backdrop;

@@ -6,8 +6,9 @@
 //! can all be tested with plain values.
 
 use crate::palette::Item;
-use crate::shortcuts::{Bindings, Chord};
-use std::sync::LazyLock;
+use crate::shortcuts::{Bindings, Chord, Keys};
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, RwLock};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 /// Something Kel does: one of its shortcuts, or a line in the command palette.
@@ -113,11 +114,22 @@ pub fn shortcut(key: PhysicalKey, mods: ModifiersState) -> Option<Action> {
     let PhysicalKey::Code(code) = key else {
         return None;
     };
-    DEFAULTS.action(Chord::pressed(code, mods))
+    BINDINGS.read().unwrap().action(Chord::pressed(code, mods))
 }
 
-/// This system's shortcuts (see `shortcuts`).
-static DEFAULTS: LazyLock<Bindings> = LazyLock::new(|| Bindings::defaults(MAC));
+/// The shortcuts now: this system's, as the config's `[keys]` changes them
+/// (`set_keys`). One for all of Kel: what a key does, and the hints wherever
+/// they're shown (the palette, the help, a card, a question), say the same.
+static BINDINGS: LazyLock<RwLock<Bindings>> =
+    LazyLock::new(|| RwLock::new(Bindings::defaults(MAC)));
+
+/// Kel's shortcuts from now on: this system's, as `keys` (the config's) changes
+/// them. Returns what's wrong in it, one line each; the rest applies.
+pub fn set_keys(keys: &BTreeMap<String, Keys>) -> Vec<String> {
+    let (bindings, errors) = Bindings::defaults(MAC).with(keys);
+    *BINDINGS.write().unwrap() = bindings;
+    errors
+}
 
 /// `shortcut` on a Mac (`mac`) or not: both are tested everywhere.
 #[cfg(test)]
@@ -131,13 +143,13 @@ fn shortcut_on(key: PhysicalKey, mods: ModifiersState, mac: bool) -> Option<Acti
 /// Kel's actions as the command palette lists them, with their shortcuts (see
 /// `shortcuts`).
 pub fn palette_items() -> Vec<Item> {
-    palette_items_on(MAC)
+    palette_items_in(&BINDINGS.read().unwrap(), MAC)
 }
 
 /// The shortcut of `action`, as the palette shows it ("Ctrl+Shift+T"); empty
 /// for one without. The palette's own isn't in its list: it's open by then.
 pub fn hint(action: &Action) -> String {
-    hint_in(&DEFAULTS, action, MAC)
+    hint_in(&BINDINGS.read().unwrap(), action, MAC)
 }
 
 /// `hint` in `bindings`, written as a Mac (`mac`) or not.
@@ -146,12 +158,11 @@ fn hint_in(bindings: &Bindings, action: &Action, mac: bool) -> String {
     chord.map(|chord| chord.name(mac)).unwrap_or_default()
 }
 
-/// `palette_items` on a Mac (`mac`) or not: each has its keys.
-fn palette_items_on(mac: bool) -> Vec<Item> {
-    let bindings = Bindings::defaults(mac);
+/// `palette_items` with `bindings`, written as a Mac (`mac`) writes them or not.
+fn palette_items_in(bindings: &Bindings, mac: bool) -> Vec<Item> {
     let item = |label: &str, action| Item {
         label: label.into(),
-        hint: hint_in(&bindings, &action, mac),
+        hint: hint_in(bindings, &action, mac),
         action,
     };
     let mut items = vec![
@@ -611,7 +622,7 @@ mod tests {
     #[test]
     fn palette_hints() {
         let hints = |mac| -> Vec<(String, String)> {
-            let items = palette_items_on(mac).into_iter();
+            let items = palette_items_in(&Bindings::defaults(mac), mac).into_iter();
             items.map(|item| (item.label, item.hint)).collect()
         };
         let has = |mac, label: &str, hint: &str| {

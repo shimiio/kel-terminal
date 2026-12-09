@@ -8,9 +8,77 @@
 //!
 //! `Chord::name` writes a shortcut as the palette and the help show it
 //! ("Ctrl+Shift+T"), and `Chord::parse` reads it back.
+//!
+//! `[keys]` in the config changes them (see `Bindings::with`): an action, by
+//! its name (`ACTIONS`), gets the keys written there in place of its own:
+//!
+//! ```toml
+//! [keys]
+//! new_tab = "Ctrl+T"                    # this one, not Ctrl+Shift+T
+//! find = ["Ctrl+Shift+F", "F3"]         # these two
+//! ask = "none"                          # none: Ctrl+Shift+A goes to the program
+//! ```
 
 use crate::keys::Action;
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use winit::keyboard::{KeyCode, ModifiersState};
+
+/// An action's keys in the config: one, several, or "none".
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Keys {
+    One(String),
+    Several(Vec<String>),
+}
+
+/// The actions `[keys]` knows, by their names there: the palette's, and a few
+/// more (a tab by its number). Each system's own too: `hide` only does
+/// something on a Mac.
+pub fn actions() -> Vec<(&'static str, Action)> {
+    let mut list = vec![
+        ("new_tab", Action::NewTab),
+        ("close_tab", Action::CloseTab),
+        ("next_tab", Action::NextTab),
+        ("previous_tab", Action::PreviousTab),
+        ("last_tab", Action::LastTab),
+        ("move_tab_left", Action::MoveTabLeft),
+        ("move_tab_right", Action::MoveTabRight),
+        ("edit_tab", Action::EditTab),
+        ("tab_list", Action::TabList),
+        ("run_tab_command", Action::RunTabCommand),
+        ("paste", Action::Paste),
+        ("copy", Action::Copy),
+        ("interrupt", Action::Interrupt),
+        ("find", Action::Find),
+        ("ask", Action::Ask),
+        ("sidebar", Action::Sidebar),
+        ("home", Action::OpenHome),
+        ("next_project", Action::NextProject),
+        ("previous_project", Action::PreviousProject),
+        ("edit_project", Action::EditProject),
+        ("close_project", Action::CloseProject),
+        ("zoom_in", Action::ZoomIn),
+        ("zoom_out", Action::ZoomOut),
+        ("zoom_reset", Action::ZoomReset),
+        ("settings", Action::Settings),
+        ("open_config", Action::OpenConfig),
+        ("palette", Action::Palette),
+        ("help", Action::Help),
+        ("minimize", Action::Minimize),
+        ("hide", Action::Hide),
+        ("quit", Action::Quit),
+    ];
+    let tabs = [
+        "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8",
+    ];
+    list.extend(
+        tabs.into_iter()
+            .zip(1..)
+            .map(|(name, n)| (name, Action::GoToTab(n))),
+    );
+    list
+}
 
 /// A key and the modifiers held with it: exactly these, no others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +311,77 @@ impl Bindings {
     pub fn defaults(mac: bool) -> Bindings {
         if mac { mac_defaults() } else { pc_defaults() }
     }
+
+    /// `self` as `[keys]` changes it (`keys`: an action's name, its keys):
+    /// each action there has the keys written, none of its own; a key it takes
+    /// from another action leaves that one. And what's wrong, one line each:
+    /// a name that isn't an action's, a key that isn't one, a key two actions
+    /// take (the first in the file's order of names has it), a key that types
+    /// (a letter, Shift+letter: you'd never type it again). Those are left
+    /// out, the rest applies.
+    pub fn with(mut self, keys: &BTreeMap<String, Keys>) -> (Bindings, Vec<String>) {
+        let names = actions();
+        let mut errors = Vec::new();
+        let mut taken: Vec<(Chord, &str)> = Vec::new();
+        for (name, keys) in keys {
+            let Some((_, action)) = names.iter().find(|(n, _)| n == name) else {
+                errors.push(format!("keys: no action \"{name}\""));
+                continue;
+            };
+            let texts = match keys {
+                Keys::One(text) if text.eq_ignore_ascii_case("none") => Vec::new(),
+                Keys::One(text) => vec![text.clone()],
+                Keys::Several(texts) => texts.clone(),
+            };
+            self.0.retain(|(_, a)| a != action);
+            for text in texts {
+                let chord = match Chord::parse(&text) {
+                    Ok(chord) => chord,
+                    Err(e) => {
+                        errors.push(format!("keys, {name}: {e}"));
+                        continue;
+                    }
+                };
+                if chord.types() {
+                    errors.push(format!(
+                        "keys, {name}: {text} types a letter, not a shortcut"
+                    ));
+                    continue;
+                }
+                if let Some((_, other)) = taken.iter().find(|(c, _)| *c == chord) {
+                    errors.push(format!("keys: {text} is {other}'s, not {name}'s too"));
+                    continue;
+                }
+                taken.push((chord, name));
+                self.0.retain(|(c, _)| *c != chord);
+                self.0.push((chord, action.clone()));
+            }
+        }
+        (self, errors)
+    }
+}
+
+impl Chord {
+    /// Pressed, it types something: a key that has a letter (a letter, a
+    /// digit, `,`, Space, Enter, Tab, Backspace), with Shift at most.
+    fn types(&self) -> bool {
+        let letter = !F_KEYS.contains(&self.key)
+            && !matches!(
+                self.key,
+                KeyCode::Escape
+                    | KeyCode::Insert
+                    | KeyCode::Delete
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+                    | KeyCode::ArrowLeft
+                    | KeyCode::ArrowRight
+                    | KeyCode::ArrowUp
+                    | KeyCode::ArrowDown
+            );
+        letter && !self.ctrl && !self.alt && !self.cmd
+    }
 }
 
 /// Builds a table from `(modifiers and key, action)`, written as `Chord::name`
@@ -408,6 +547,97 @@ mod tests {
         for &key in keys {
             let chord = Chord::pressed(key, ModifiersState::CONTROL);
             assert_eq!(Chord::parse(&chord.name(false)), Ok(chord), "{key:?}");
+        }
+    }
+
+    /// `defaults(false)` as `[keys]` text changes it, and its errors.
+    fn with(toml: &str) -> (Bindings, Vec<String>) {
+        let keys: BTreeMap<String, Keys> = toml::from_str(toml).unwrap();
+        Bindings::defaults(false).with(&keys)
+    }
+
+    fn chord(text: &str) -> Chord {
+        Chord::parse(text).unwrap()
+    }
+
+    #[test]
+    fn keys_of_ones_own() {
+        let (keys, errors) = with("new_tab = \"Ctrl+T\"\nfind = [\"Ctrl+Shift+F\", \"F3\"]");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(keys.action(chord("Ctrl+T")), Some(Action::NewTab));
+        // Its own key goes: to the program now.
+        assert_eq!(keys.action(chord("Ctrl+Shift+T")), None);
+        assert_eq!(keys.chord(&Action::NewTab), Some(chord("Ctrl+T")));
+        assert_eq!(keys.action(chord("F3")), Some(Action::Find));
+        assert_eq!(keys.chord(&Action::Find), Some(chord("Ctrl+Shift+F")));
+        // The rest as they were.
+        assert_eq!(keys.action(chord("Ctrl+Shift+W")), Some(Action::CloseTab));
+    }
+
+    #[test]
+    fn none_gives_the_key_to_the_program() {
+        let (keys, errors) = with("ask = \"none\"\nhelp = []");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(keys.action(chord("Ctrl+Shift+A")), None);
+        assert_eq!(keys.chord(&Action::Ask), None);
+        assert_eq!(keys.chord(&Action::Help), None);
+    }
+
+    #[test]
+    fn a_key_taken_from_another_action() {
+        // Ctrl+Shift+F was find's: it's the sidebar's now, and find has none.
+        let (keys, errors) = with("sidebar = \"Ctrl+Shift+F\"");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(keys.action(chord("Ctrl+Shift+F")), Some(Action::Sidebar));
+        assert_eq!(keys.chord(&Action::Find), None);
+        // An action with no key of its own until now; a tab by its number.
+        let (keys, _) = with("open_config = \"Ctrl+Shift+O\"\ntab_1 = \"Alt+1\"");
+        assert_eq!(keys.action(chord("Ctrl+Shift+O")), Some(Action::OpenConfig));
+        assert_eq!(keys.action(chord("Alt+1")), Some(Action::GoToTab(1)));
+        assert_eq!(keys.action(chord("Ctrl+1")), None);
+    }
+
+    #[test]
+    fn what_keys_cant_have() {
+        let (keys, errors) = with(
+            "nonsense = \"Ctrl+N\"\nnew_tab = \"Ctrl+Banana\"\nfind = \"Ctrl+Shift+F\"\n\
+             help = \"Ctrl+Shift+F\"\nask = \"Shift+A\"\nsidebar = [\"B\", \"Ctrl+B\"]",
+        );
+        assert_eq!(
+            errors,
+            [
+                "keys, ask: Shift+A types a letter, not a shortcut",
+                "keys: Ctrl+Shift+F is find's, not help's too",
+                "keys, new_tab: no key \"Banana\" in \"Ctrl+Banana\"",
+                "keys: no action \"nonsense\"",
+                "keys, sidebar: B types a letter, not a shortcut",
+            ]
+        );
+        // What's right applies.
+        assert_eq!(keys.action(chord("Ctrl+B")), Some(Action::Sidebar));
+        assert_eq!(keys.action(chord("Ctrl+Shift+F")), Some(Action::Find));
+        // F-keys and Del alone type nothing: they may be shortcuts.
+        let (_, errors) = with("find = \"F3\"\nclose_tab = \"Shift+Del\"");
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn every_action_by_one_name() {
+        let names = actions();
+        for (i, (name, action)) in names.iter().enumerate() {
+            let first = names.iter().position(|(_, a)| a == action).unwrap();
+            assert_eq!(first, i, "{name}");
+            assert!(
+                names.iter().filter(|(n, _)| n == name).count() == 1,
+                "{name}"
+            );
+        }
+        // Each default shortcut's action can be changed.
+        for mac in [false, true] {
+            let Bindings(list) = Bindings::defaults(mac);
+            for (_, action) in list {
+                assert!(names.iter().any(|(_, a)| *a == action), "{action:?}");
+            }
         }
     }
 
