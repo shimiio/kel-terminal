@@ -74,6 +74,16 @@ foreach ($c in $ast.FindAll({ $args[0] -is [System.Management.Automation.Languag
 /// it didn't start, it took too long. It waits for PowerShell: not on the main
 /// thread.
 pub fn check(shell: &str, folder: Option<&Path>, command: &str) -> Vec<Finding> {
+    check_within(shell, folder, command, PATIENCE)
+}
+
+/// `check`, waiting for PowerShell at most `patience`.
+fn check_within(
+    shell: &str,
+    folder: Option<&Path>,
+    command: &str,
+    patience: Duration,
+) -> Vec<Finding> {
     if !matches!(
         crate::shell::name(shell).as_deref(),
         Some("powershell" | "pwsh")
@@ -116,7 +126,7 @@ pub fn check(shell: &str, folder: Option<&Path>, command: &str) -> Vec<Finding> 
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < PATIENCE => {
+            Ok(None) if started.elapsed() < patience => {
                 std::thread::sleep(Duration::from_millis(15));
             }
             _ => {
@@ -183,6 +193,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn powershell_says_what_isn_t_there() {
+        // Longer than Kel waits: a CI machine's first PowerShell, cold, took
+        // longer than 6 s to load a module, and the test failed for nothing.
+        fn check(shell: &str, folder: Option<&Path>, command: &str) -> Vec<Finding> {
+            check_within(shell, folder, command, Duration::from_secs(60))
+        }
         let whats = |command: &str| -> Vec<String> {
             check("powershell.exe", None, command)
                 .into_iter()
