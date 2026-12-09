@@ -432,7 +432,12 @@ Settled:
       (`%APPDATA%\kel\window.toml`, written as Kel closes). Maximized, it keeps the size
       before, which the button brings back; a place on no screen now isn't used
 - [ ] Split panes, like tmux inside Kel (tabs and nvim's own windows do for now)
-- [ ] Emoji in color (Segoe UI Emoji's COLR layers; now in the text's color)
+- [x] Emoji in color: Segoe UI Emoji's COLR table, version 0 (layers of its outlines,
+      each in a color of its palette), drawn once and kept. Those Unicode says are emoji
+      (`😀 ✅ ⚡`, 2 cells), and any with FE0F after it (`⚠️ ❤️`: ConPTY gives FE0F a cell,
+      the emoji takes it); `❤ ✳` alone stay text. As faint as their text (dim, last time)
+  - Later: COLR version 1 (gradients; flat colors do at a letter's size); sequences
+    (👍🏽, 👨‍👩‍👧, flags): ConPTY gives each part its own cells, they'd need shaping
 
 ## Fonts
 
@@ -453,6 +458,10 @@ What is Windows-only today:
 - [x] Kel compiles on Linux and macOS; CI builds and tests all three
 - [x] Default shell `powershell.exe` (Linux/macOS: `$SHELL`)
 - [x] Default font Consolas (solved by the built-in JetBrains Mono)
+- [ ] Fallback fonts by the system's names: today only Windows' (Segoe UI Emoji, YaHei,
+      Malgun Gothic), so emoji and Chinese are the missing box there. And their formats:
+      Apple Color Emoji and Noto Color Emoji are pictures (sbix, CBDT: PNG), no outlines
+      to draw in one color either; newer Noto is COLR version 1 only
 - [ ] The config's comments speak of Windows (Settings > Fonts, `pwsh.exe` examples)
 - [x] Shell integration (the tab's folder, a command's start and end) for bash
 - [x] The same for zsh (macOS' shell), by its `ZDOTDIR`

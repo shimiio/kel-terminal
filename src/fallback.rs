@@ -68,6 +68,22 @@ impl Fallbacks {
     }
 }
 
+impl Fallbacks {
+    /// The emoji font, if it has `c`, loaded now if it wasn't yet: for `c` in
+    /// its colors (see `Font::rasterize_color`), whatever font has it too.
+    pub fn emoji(&mut self, c: char) -> Option<&Font> {
+        let Installed { db, fonts } = self.installed.get_or_insert_with(Installed::find);
+        let fallback = fonts.iter_mut().find(|f| f.emoji)?;
+        if !has(db, fallback.id, c) {
+            return None;
+        }
+        if fallback.font.is_none() {
+            fallback.font = db.with_face_data(fallback.id, load).flatten();
+        }
+        fallback.font.as_ref()
+    }
+}
+
 impl Installed {
     /// Looks up which of `FAMILIES` are installed (~20 ms: reads the fonts' names).
     fn find() -> Installed {

@@ -1,5 +1,6 @@
 //! Fonts: finding one among the installed fonts, and turning its letters into
-//! coverage maps (how much of each pixel a letter covers, 0 to 255).
+//! coverage maps (how much of each pixel a letter covers, 0 to 255), or an
+//! emoji into its colors (see `Font::rasterize_color`).
 //!
 //! A font is kept as its file's bytes (ab_glyph), and a letter is read from the
 //! file only when it's drawn the first time; the renderer's glyph cache keeps the
@@ -23,8 +24,9 @@ use fontdb::{Family, Query, Style, Weight};
 /// 0 = regular, 1 = bold, 2 = italic, 3 = bold italic.
 pub type Fonts = [Font; 4];
 
-/// One font file (or one font of a `.ttc` file, which holds several).
-pub struct Font(FontVec);
+/// One font file (or one font of a `.ttc` file, which holds several), and
+/// which one of the file it is.
+pub struct Font(FontVec, u32);
 
 /// The built-in font's name: `font` in the config by this name (any case) is
 /// it, installed or not.
@@ -67,6 +69,31 @@ pub struct Metrics {
     pub advance_width: f32,
 }
 
+/// A letter turned into pixels, and where they go.
+pub struct Glyph {
+    pub metrics: Metrics,
+    pub pixels: Pixels,
+}
+
+pub enum Pixels {
+    /// How much of each pixel the letter covers, 0 to 255, row after row: drawn
+    /// in the text's color.
+    Coverage(Vec<u8>),
+    /// An emoji in its own colors: each pixel `0xAARRGGBB`, `AA` how much of it
+    /// the emoji covers (0: none).
+    Color(Vec<u32>),
+}
+
+impl Glyph {
+    /// Nothing to draw: a space.
+    fn empty(metrics: Metrics) -> Glyph {
+        Glyph {
+            metrics,
+            pixels: Pixels::Coverage(Vec::new()),
+        }
+    }
+}
+
 /// A line of text at one size, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineMetrics {
@@ -84,7 +111,7 @@ impl Font {
     /// `index`: which font of a `.ttc` file (0 for a plain `.ttf`).
     pub fn from_bytes(data: Vec<u8>, index: u32) -> anyhow::Result<Font> {
         let font = FontVec::try_from_vec_and_index(data, index)?;
-        Ok(Font(font))
+        Ok(Font(font, index))
     }
 
     /// Whether the font has a letter for `c` (from its character map alone).
@@ -112,7 +139,7 @@ impl Font {
 
     /// `c` at `size` as a coverage map, row after row, and where it goes. A letter
     /// the font lacks: its "missing" box (letter 0). A space: an empty map.
-    pub fn rasterize(&self, c: char, size: f32) -> (Metrics, Vec<u8>) {
+    pub fn rasterize(&self, c: char, size: f32) -> Glyph {
         let id = self.0.glyph_id(c);
         let mut metrics = Metrics {
             advance_width: self.advance(c, size),
@@ -120,7 +147,7 @@ impl Font {
         };
         let glyph = id.with_scale(self.scale(size));
         let Some(outline) = self.0.outline_glyph(glyph) else {
-            return (metrics, Vec::new()); // nothing to draw: a space
+            return Glyph::empty(metrics); // nothing to draw: a space
         };
         // The map's corners in whole pixels, y going down from the baseline:
         // e.g. 'g' at 18: min.y = -10 (above the baseline), max.y = 4 (below it).
@@ -134,7 +161,74 @@ impl Font {
             // Overlapping outlines can add up past 1.0: still a full pixel.
             coverage[y as usize * metrics.width + x as usize] = (cover.min(1.0) * 255.0) as u8;
         });
-        (metrics, coverage)
+        Glyph {
+            metrics,
+            pixels: Pixels::Coverage(coverage),
+        }
+    }
+
+    /// `c` at `size` in its own colors, if the font has them: an emoji of Segoe
+    /// UI Emoji. `None` for a letter without: `rasterize` draws it.
+    ///
+    /// The colors are in the font's COLR table, version 0: an emoji is a stack
+    /// of the font's outlines, its layers (😀: the face, then the eyes, then the
+    /// mouth), each in one color of the CPAL table's palette. Each is drawn as
+    /// a letter, and laid over those below in its color. Segoe UI Emoji also has
+    /// version 1 (the same, with gradients): not read, the flat colors do at a
+    /// letter's size.
+    pub fn rasterize_color(&self, c: char, size: f32) -> Option<Glyph> {
+        let face = ttf_parser::Face::parse(self.0.as_slice(), self.1).ok()?;
+        let id = face.glyph_index(c)?;
+        let scale = self.scale(size);
+        let layers: Vec<_> = color_layers(&face, id.0)?
+            .into_iter()
+            .filter_map(|(id, color)| {
+                let outline = self.0.outline_glyph(GlyphId(id).with_scale(scale))?;
+                Some((outline, color))
+            })
+            .collect();
+        // All the layers' pixels: each layer's own bounds, in whole pixels
+        // from the same pen.
+        let bounds = layers
+            .iter()
+            .map(|(outline, _)| outline.px_bounds())
+            .reduce(|a, b| ab_glyph::Rect {
+                min: ab_glyph::point(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+                max: ab_glyph::point(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+            })?;
+        let (width, height) = (bounds.width() as usize, bounds.height() as usize);
+        // Red, green, blue (each already times how much is covered) and how
+        // much is covered, 0 to 1: a layer over another is then a sum.
+        let mut canvas = vec![[0.0f32; 4]; width * height];
+        for (outline, [r, g, b, a]) in &layers {
+            let at = outline.px_bounds().min - bounds.min;
+            let (dx, dy) = (at.x as usize, at.y as usize);
+            outline.draw(|x, y, cover| {
+                let Some(pixel) = canvas.get_mut((y as usize + dy) * width + x as usize + dx)
+                else {
+                    return;
+                };
+                let a = cover.min(1.0) * a;
+                for (channel, value) in pixel.iter_mut().zip([r, g, b, &1.0]) {
+                    *channel = value * a + *channel * (1.0 - a);
+                }
+            });
+        }
+        let pixels = canvas
+            .iter()
+            .map(|&[r, g, b, a]| argb(r, g, b, a))
+            .collect();
+        let metrics = Metrics {
+            xmin: bounds.min.x as i32,
+            ymin: -(bounds.max.y as i32),
+            width,
+            height,
+            advance_width: self.advance(c, size),
+        };
+        Some(Glyph {
+            metrics,
+            pixels: Pixels::Color(pixels),
+        })
     }
 
     /// The font's units (its letters are drawn in, e.g. 2048 per em) to pixels.
@@ -147,6 +241,77 @@ impl Font {
     fn scale(&self, size: f32) -> PxScale {
         PxScale::from(self.0.height_unscaled() * self.per_unit(size))
     }
+}
+
+/// The color layers of glyph `id`, bottom first: each one's glyph, and its
+/// color (red, green, blue, alpha, 0 to 1) from the font's first palette. `None`
+/// if it has none (no COLR table, or not this glyph), or a layer is in the
+/// text's color (palette entry 0xFFFF, which Segoe UI Emoji doesn't use):
+/// `rasterize` draws it in the text's color then.
+///
+/// The tables, as the OpenType spec has them (numbers big-endian):
+/// - COLR: at 2, how many base glyphs; at 4, where their records are; at 8,
+///   where the layers' are. A base glyph's record: its id, its first layer,
+///   how many (2 bytes each), sorted by id. A layer's: its glyph, its color.
+/// - CPAL: at 8, where the colors are; at 12, the first palette's first color.
+///   A color: blue, green, red, alpha (a byte each).
+fn color_layers(face: &ttf_parser::Face, id: u16) -> Option<Vec<(u16, [f32; 4])>> {
+    let table = |tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag));
+    let (colr, cpal) = (table(b"COLR")?, table(b"CPAL")?);
+    let (bases, records, layers) = (be16(colr, 2)?, be32(colr, 4)?, be32(colr, 8)?);
+    let (colors, first) = (be32(cpal, 8)?, be16(cpal, 12)?);
+    // The base glyph, by halves.
+    let (mut low, mut high) = (0, bases);
+    let record = loop {
+        if low >= high {
+            return None;
+        }
+        let middle = (low + high) / 2;
+        let at = records + middle * 6;
+        match be16(colr, at)?.cmp(&(id as usize)) {
+            std::cmp::Ordering::Less => low = middle + 1,
+            std::cmp::Ordering::Greater => high = middle,
+            std::cmp::Ordering::Equal => break at,
+        }
+    };
+    let (start, count) = (be16(colr, record + 2)?, be16(colr, record + 4)?);
+    (start..start + count)
+        .map(|layer| {
+            let at = layers + layer * 4;
+            let (glyph, entry) = (be16(colr, at)?, be16(colr, at + 2)?);
+            if entry == 0xFFFF {
+                return None;
+            }
+            let at = colors + (first + entry) * 4;
+            let [b, g, r, a] = cpal.get(at..at + 4)? else {
+                return None;
+            };
+            let color = [*r, *g, *b, *a].map(|v| v as f32 / 255.0);
+            Some((glyph as u16, color))
+        })
+        .collect()
+}
+
+/// The 2-byte number at `at` in a font's table.
+fn be16(table: &[u8], at: usize) -> Option<usize> {
+    let bytes = table.get(at..at + 2)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]) as usize)
+}
+
+/// The 4-byte number at `at` in a font's table.
+fn be32(table: &[u8], at: usize) -> Option<usize> {
+    let bytes = table.get(at..at + 4)?;
+    Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
+}
+
+/// A pixel of `rasterize_color`, `0xAARRGGBB`, from its colors times `a` (how
+/// much is covered, 0 to 1).
+fn argb(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    if a <= 0.0 {
+        return 0;
+    }
+    let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u32;
+    (byte(a) << 24) | (byte(r / a) << 16) | (byte(g / a) << 8) | byte(b / a)
 }
 
 /// Finds the font family `family` (e.g. "Consolas") among the installed fonts and
@@ -231,6 +396,69 @@ mod tests {
         regular
     }
 
+    /// A letter's coverage map.
+    fn coverage(glyph: Glyph) -> (Metrics, Vec<u8>) {
+        match glyph.pixels {
+            Pixels::Coverage(map) => (glyph.metrics, map),
+            Pixels::Color(_) => panic!("a letter in colors"),
+        }
+    }
+
+    /// Segoe UI Emoji comes with every Windows since 7.
+    fn segoe_emoji() -> Font {
+        let data = std::fs::read(r"C:\Windows\Fonts\seguiemj.ttf").unwrap();
+        Font::from_bytes(data, 0).unwrap()
+    }
+
+    #[test]
+    fn an_emoji_in_its_colors() {
+        let font = segoe_emoji();
+        let glyph = font.rasterize_color('😀', 32.0).unwrap();
+        let Pixels::Color(argb) = &glyph.pixels else {
+            panic!("no colors");
+        };
+        let m = glyph.metrics;
+        assert_eq!(argb.len(), m.width * m.height);
+        // About an em square, sitting on the baseline (a little below it).
+        assert!(
+            (28..=36).contains(&m.width) && (28..=36).contains(&m.height),
+            "{m:?}"
+        );
+        assert!(m.ymin <= 0 && m.ymin > -10, "{m:?}");
+        // Its middle: the face, warm (#f1a979), all covered. Its corner: nothing.
+        let middle = argb[m.height / 2 * m.width + m.width / 2];
+        let (a, r, g, b) = (
+            middle >> 24,
+            middle >> 16 & 0xff,
+            middle >> 8 & 0xff,
+            middle & 0xff,
+        );
+        assert!(a == 255 && r > 200 && r > g && g > b, "{middle:08x}");
+        assert_eq!(argb[0] >> 24, 0);
+        // More than one color: the eyes and the mouth are darker.
+        assert!(
+            argb.iter()
+                .any(|p| p >> 24 == 255 && p & 0xff_ffff < 0x80_8080)
+        );
+    }
+
+    #[test]
+    fn no_colors_for_a_letter() {
+        assert!(consolas().rasterize_color('A', 18.0).is_none());
+        assert!(segoe_emoji().rasterize_color(' ', 18.0).is_none());
+        // The emoji font's plain letters have no colors either: `rasterize` draws them.
+        let font = segoe_emoji();
+        assert!(font.has_glyph('#') && font.rasterize_color('#', 18.0).is_none());
+    }
+
+    #[test]
+    fn colors_from_how_much_is_covered() {
+        assert_eq!(argb(0.0, 0.0, 0.0, 0.0), 0);
+        assert_eq!(argb(1.0, 0.5, 0.0, 1.0), 0xff_ff_80_00);
+        // Half covered by pure red: red, half there.
+        assert_eq!(argb(0.5, 0.0, 0.0, 0.5), 0x80_ff_00_00);
+    }
+
     /// The numbers fontdue gave (in `renderer::measure_cell`'s comment), so a
     /// config's `font_size` makes the same cells as before.
     #[test]
@@ -251,11 +479,11 @@ mod tests {
     #[test]
     fn letters_sit_on_the_baseline() {
         let font = consolas();
-        let (x, x_map) = font.rasterize('x', 18.0);
+        let (x, x_map) = coverage(font.rasterize('x', 18.0));
         assert_eq!(x.ymin, 0, "{x:?}"); // from the baseline up
         assert_eq!(x_map.len(), x.width * x.height);
         assert!(x_map.contains(&255));
-        let (g, _) = font.rasterize('g', 18.0);
+        let (g, _) = coverage(font.rasterize('g', 18.0));
         assert!(g.ymin < 0, "{g:?}"); // below it
         assert!(g.height > x.height);
     }
@@ -279,13 +507,13 @@ mod tests {
     #[test]
     fn a_space_and_a_missing_letter() {
         let font = consolas();
-        let (space, map) = font.rasterize(' ', 18.0);
+        let (space, map) = coverage(font.rasterize(' ', 18.0));
         assert!(map.is_empty());
         assert!(space.advance_width > 9.0);
         assert!(font.has_glyph('A'));
         assert!(!font.has_glyph('中'));
         // Missing: the "missing" box, not nothing.
-        let (_, missing) = font.rasterize('中', 18.0);
+        let (_, missing) = coverage(font.rasterize('中', 18.0));
         assert!(!missing.is_empty());
     }
 

@@ -25,7 +25,7 @@ use crate::app::Selection;
 use crate::ask::Ask;
 use crate::card::Card;
 use crate::fallback::Fallbacks;
-use crate::font::{self, Font, Fonts, Metrics};
+use crate::font::{self, Font, Fonts, Glyph, Pixels};
 use crate::glass::Glass;
 use crate::help::Help;
 use crate::icons::Icons;
@@ -51,7 +51,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use text::{
-    Measured, cut_middle, draw_glyph, draw_stretched, draw_underline, fills_cell, glyph,
+    Measured, cut_middle, draw_faded, draw_stretched, draw_underline, fills_cell, glyph,
     measure_cell,
 };
 use winit::window::Window;
@@ -118,9 +118,6 @@ const PALETTE_PADDING: usize = 6;
 /// Zoom limits: smaller is unreadable, bigger leaves only a few cells in the window.
 const MIN_FONT_SIZE: f32 = 8.0;
 const MAX_FONT_SIZE: f32 = 48.0;
-
-/// A letter already turned into pixels: its metrics and coverage map.
-type Glyph = (Metrics, Vec<u8>);
 
 /// One tab, as the tab bar shows it.
 pub struct TabLabel<'a> {
@@ -636,11 +633,14 @@ impl Renderer {
                     // to its background.
                     let fg = if cell.dim { blend(bg, fg, 128) } else { fg };
                     // Text from last time, a little fainter; its rule, more.
-                    let fg = match (cell.past, rule) {
-                        (_, Some(_)) => blend(bg, fg, RULE),
-                        (Past::Text, None) => blend(bg, fg, OLD_TEXT),
-                        _ => fg,
+                    let faint = match (cell.past, rule) {
+                        (_, Some(_)) => RULE,
+                        (Past::Text, None) => OLD_TEXT,
+                        _ => 255,
                     };
+                    let fg = blend(bg, fg, faint);
+                    // An emoji's colors, as faint as its text.
+                    let fade = faint * if cell.dim { 128 } else { 255 } / 255;
                     // The chosen match: dark letters on bright yellow; the others,
                     // a yellow tint over their background. Both from the theme.
                     let (fg, bg) = match search::mark_at(&marks, top + row, col) {
@@ -669,27 +669,34 @@ impl Renderer {
                     if cell.ch != ' ' && !invisible(cell.ch) {
                         let style = cell.bold as usize + 2 * cell.italic as usize;
                         let size = self.font_size * self.text_scale;
+                        // FE0F in the next cell: this one as an emoji (`⚠️`).
+                        let as_emoji = col + 1 < grid.cols()
+                            && rule.is_none()
+                            && grid.visible_cell(row, col + 1).ch == '\u{FE0F}';
                         let glyph = glyph(
                             &mut self.glyphs,
                             &self.fonts[style],
                             &mut self.fallbacks,
-                            (cell.ch, style),
+                            (cell.ch, style, as_emoji),
                             size,
                             cell_w,
                         );
-                        // A wide letter in the middle of its two cells.
-                        let x = match cell.width {
-                            Width::Wide => {
-                                let room = 2.0 * cell_w as f32 - glyph.0.advance_width;
+                        // A wide letter in the middle of its two cells; an
+                        // emoji in colors too, the FE0F's cell its second.
+                        let color = matches!(glyph.pixels, Pixels::Color(_));
+                        let x = match cell.width == Width::Wide || color {
+                            true => {
+                                let room = 2.0 * cell_w as f32 - glyph.metrics.advance_width;
                                 x + (room / 2.0).max(0.0) as usize
                             }
-                            _ => x,
+                            false => x,
                         };
                         if fills_cell(cell.ch) {
                             let at = (x, y, cell_h);
                             draw_stretched(&mut buffer, width, glyph, self.measured, fg, at);
                         } else {
-                            draw_glyph(&mut buffer, width, glyph, self.ascent, fg, x, y);
+                            let ascent = self.ascent;
+                            draw_faded(&mut buffer, width, glyph, ascent, (fg, fade), (x, y));
                         }
                     }
 
