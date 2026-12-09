@@ -152,8 +152,12 @@ fn check_within(
 }
 
 /// The script's lines as findings.
+/// On Linux and macOS, pwsh reading its input (`-Command -`) takes it for a
+/// terminal's: before each line it turns the arrow keys' mode on and off,
+/// `ESC[?1h` `ESC[?1l`, into what it writes. Those go.
 fn findings(out: &str) -> Vec<Finding> {
-    out.lines()
+    without_escapes(out)
+        .lines()
         .filter_map(|line| {
             let (what, instead) = line.split_once('\t').unwrap_or((line, ""));
             let what = what.trim();
@@ -165,9 +169,47 @@ fn findings(out: &str) -> Vec<Finding> {
         .collect()
 }
 
+/// `text` without a terminal's escape sequences: `ESC [`, its parameters, and
+/// the letter that ends it (`ESC[?1h`, `ESC[0m`).
+fn without_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.next_if_eq(&'[').is_some() {
+            // Its parameters and the letter (or `@` to `~`) that ends it.
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_s_escapes_go() {
+        // What pwsh wrote on Linux in CI: its arrow keys' mode, line by line.
+        let out = "\u{1b}[?1h\u{1b}[?1h\u{1b}[?1lRemove-Item has no parameter -Name\t-Path\n\
+                   There is no command Rename-Object here\t\n\u{1b}[?1h\u{1b}[?1h";
+        let whats: Vec<_> = findings(out).into_iter().map(|f| f.what).collect();
+        assert_eq!(
+            whats,
+            [
+                "Remove-Item has no parameter -Name",
+                "There is no command Rename-Object here"
+            ]
+        );
+        assert_eq!(without_escapes("a\u{1b}[0mb\u{1b}"), "ab");
+    }
 
     #[test]
     fn the_script_s_lines() {
