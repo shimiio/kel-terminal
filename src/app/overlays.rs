@@ -193,8 +193,10 @@ impl App {
             Target::Project(old) => {
                 let old = old.clone();
                 let new = card.value("Name").unwrap_or_default();
+                let group = card.value("Group");
                 let changed = card.color().and_then(|color| {
                     self.change_project(&old, &new, color)
+                        .and_then(|()| project::set_group(&new, group.as_deref()))
                         .map_err(|e| format!("{e:#}"))
                 });
                 if let Err(e) = changed {
@@ -203,6 +205,12 @@ impl App {
                     self.card = Some(card);
                 } else {
                     self.refresh_sidebar();
+                    // In another group it's in another row: still the chosen one.
+                    if let Some(sidebar) = &mut self.sidebar
+                        && let Some(i) = sidebar.projects().iter().position(|p| p.name == new)
+                    {
+                        sidebar.select(i + 1);
+                    }
                 }
                 self.request_redraw();
                 return;
@@ -234,7 +242,7 @@ impl App {
     }
 
     /// Opens the card of the project `name`, under its row in the sidebar: its
-    /// name and color. The sidebar opens first if it isn't open.
+    /// name, color and group. The sidebar opens first if it isn't open.
     pub(super) fn open_project_card(&mut self, name: &str) {
         if self.sidebar.is_none() {
             self.run(Action::Sidebar);
@@ -250,7 +258,17 @@ impl App {
         };
         // Kel's soft colors, not the terminal's palette.
         let colors = &self.config.colors.project_colors;
-        self.card = Some(Card::project(name, color, colors));
+        // Its group, and the groups there are, as the sidebar lists them.
+        let projects = self.sidebar.as_ref().map_or(&[][..], |s| s.projects());
+        let group = projects.iter().find(|p| p.name == name);
+        let group = group.and_then(|p| p.group.as_deref());
+        let mut groups: Vec<String> = Vec::new();
+        for g in projects.iter().filter_map(|p| p.group.as_ref()) {
+            if !groups.contains(g) {
+                groups.push(g.clone());
+            }
+        }
+        self.card = Some(Card::project(name, color, colors, group, &groups));
         self.request_redraw();
     }
 
@@ -337,8 +355,7 @@ impl App {
         let Some(from) = sidebar.selected().checked_sub(1) else {
             return; // home
         };
-        let to = from.wrapping_add_signed(step);
-        if sidebar.move_project(from, to) {
+        if sidebar.shift(from, step) {
             self.save_sidebar_order();
         }
     }
@@ -348,7 +365,7 @@ impl App {
         let Some(sidebar) = &self.sidebar else {
             return;
         };
-        if let Err(e) = project::save_order(&sidebar.names()) {
+        if let Err(e) = project::save_order(&sidebar.order()) {
             self.set_status(Some(format!("{e:#}")));
         }
     }

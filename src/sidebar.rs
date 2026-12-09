@@ -22,6 +22,21 @@
 //!
 //! More projects than fit: the list scrolls (the wheel, or the chosen row
 //! going past an end), `home` above it and "Save" below it stay put.
+//!
+//! Groups: a project can be in one (its card, F2), and the list shows each
+//! group's name over its projects, the ones in none first, under "PROJECTS":
+//!
+//! ```text
+//! │ PROJECTS               │  ← the title: the group of the first line shown
+//! │ ● myVPS                │
+//! │ MAJOR                  │  ← a line of its own, as high as a project's
+//! │ ● kel             here │
+//! │ ● pare                 │
+//! │ MINOR                  │
+//! │ ● discordLLM           │
+//! ```
+//!
+//! Alt+↑↓ or a drag past a group's name takes a project into the group there.
 
 use crate::keys::Action;
 use crate::layout::{Rect, scaled};
@@ -34,6 +49,8 @@ const LIST_TOP: usize = 132;
 const ROW_HEIGHT: usize = 32;
 const SAVE_GAP: usize = 16;
 const FOOTER: usize = 48;
+/// A title ("PROJECTS", a group's name) is this far above the row under it.
+const TITLE_ABOVE: usize = 24;
 
 /// What's going on in a project (or home) open in the window: `App` knows, and
 /// tells the sidebar each time it's drawn.
@@ -58,6 +75,16 @@ pub struct Entry {
     /// It's the project on screen.
     pub current: bool,
     pub live: Live,
+    /// Its group (its card's "Group"): `None`, in none.
+    pub group: Option<String>,
+}
+
+/// A line of the project list: a group's name over its projects, or a project
+/// (its place among them).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Line<'a> {
+    Group(&'a str),
+    Project(usize),
 }
 
 /// What a row of the sidebar is.
@@ -107,40 +134,104 @@ impl Sidebar {
         // Under the projects: the gap and "Save", then the footer.
         let bottom = footer_y(panel, scale).saturating_sub(s(SAVE_GAP) + s(ROW_HEIGHT));
         self.room = (bottom.saturating_sub(top) / s(ROW_HEIGHT).max(1)).max(1);
-        let shown = self.shown();
+        let room = self.room.min(self.lines().len());
         if let Some(i) = self
             .selected
             .checked_sub(1)
             .filter(|&i| i < self.projects.len())
         {
-            if i < self.scroll {
-                self.scroll = i;
-            } else if i >= self.scroll + shown {
-                self.scroll = i + 1 - shown;
+            let line = self.line_of(i);
+            if line < self.scroll {
+                self.scroll = line;
+            } else if line >= self.scroll + room {
+                self.scroll = line + 1 - room;
             }
         }
-        self.scroll = self.scroll.min(self.projects.len() - shown);
+        self.scroll = self.scroll.min(self.lines().len() - room);
+        self.past_group(1);
     }
 
-    /// How many projects are shown: all, or as many as fit.
+    /// The list's lines: each group's name before its projects. Not the first
+    /// group's: the title over the list says it (`title`).
+    pub fn lines(&self) -> Vec<Line<'_>> {
+        let mut lines = Vec::with_capacity(self.projects.len());
+        for (i, project) in self.projects.iter().enumerate() {
+            let group = project.group.as_deref();
+            if i > 0
+                && group != self.projects[i - 1].group.as_deref()
+                && let Some(group) = group
+            {
+                lines.push(Line::Group(group));
+            }
+            lines.push(Line::Project(i));
+        }
+        lines
+    }
+
+    /// The line of the project at place `i`.
+    fn line_of(&self, i: usize) -> usize {
+        let lines = self.lines();
+        lines
+            .iter()
+            .position(|&line| line == Line::Project(i))
+            .unwrap_or(0)
+    }
+
+    /// The title over the list: the group of its first line shown, as the
+    /// sidebar's titles are, in capitals; "PROJECTS" for those in none.
+    pub fn title(&self) -> String {
+        let first = match self.lines().get(self.scroll) {
+            Some(&Line::Project(i)) => self.projects[i].group.as_deref(),
+            _ => None,
+        };
+        first.map_or("PROJECTS".to_string(), str::to_uppercase)
+    }
+
+    /// The list scrolled to a group's name: one more line, `step` the way it
+    /// went, so the first line shown is a project (the title says its group).
+    fn past_group(&mut self, step: isize) {
+        let lines = self.lines();
+        if let Some(Line::Group(_)) = lines.get(self.scroll) {
+            self.scroll = self.scroll.saturating_add_signed(step.signum());
+        }
+    }
+
+    /// How many lines are shown: all from the first one shown, or as many as fit.
     fn shown(&self) -> usize {
-        self.room.min(self.projects.len())
+        let lines = self.lines().len();
+        self.room.min(lines.saturating_sub(self.scroll))
     }
 
-    /// Scrolls the list by `step` projects (- up, + down), as far as it goes.
+    /// Scrolls the list by `step` lines (- up, + down), as far as it goes.
     /// Returns `false` if it didn't move.
     pub fn scroll_by(&mut self, step: isize) -> bool {
-        let max = self.projects.len() - self.shown();
-        let scroll = self.scroll.saturating_add_signed(step).min(max);
-        let moved = scroll != self.scroll;
-        self.scroll = scroll;
-        moved
+        let lines = self.lines().len();
+        let max = lines - self.room.min(lines);
+        let before = self.scroll;
+        self.scroll = self.scroll.saturating_add_signed(step).min(max);
+        self.past_group(step);
+        self.scroll != before
     }
 
-    /// How many projects are out of view: above the list, and below it.
+    /// How many lines are out of view: above the list, and below it.
     pub fn hidden(&self) -> (usize, usize) {
-        let below = self.projects.len() - self.scroll - self.shown();
+        let below = self.lines().len() - self.scroll - self.shown();
         (self.scroll, below)
+    }
+
+    /// Where each group's name shown is, and the name.
+    pub fn group_rects(&self, panel: Rect, scale: f32) -> Vec<(Rect, &str)> {
+        let s = |n: usize| scaled(n, scale);
+        let lines = self.lines();
+        let shown = self.shown();
+        let at = |place: usize| rect_at(panel, scale, s(LIST_TOP) + place * s(ROW_HEIGHT));
+        (0..shown)
+            .filter_map(|place| match lines[self.scroll + place] {
+                Line::Group(name) => Some((at(place), name)),
+                Line::Project(_) => None,
+            })
+            .filter(|(r, _)| fits(panel, scale, *r))
+            .collect()
     }
 
     /// Where row `row` is in the sidebar `panel`, if it's shown. e.g. at 100%,
@@ -153,7 +244,8 @@ impl Sidebar {
         let y = match row {
             0 => s(HOME_TOP),
             _ if row <= self.projects.len() => {
-                let place = (row - 1).checked_sub(self.scroll).filter(|&p| p < shown)?;
+                let line = self.line_of(row - 1);
+                let place = line.checked_sub(self.scroll).filter(|&p| p < shown)?;
                 s(LIST_TOP) + place * s(ROW_HEIGHT)
             }
             _ => s(LIST_TOP) + shown.max(1) * s(ROW_HEIGHT) + s(SAVE_GAP),
@@ -162,7 +254,7 @@ impl Sidebar {
         fits(panel, scale, r).then_some(r)
     }
 
-    /// Where the shown projects are: from the first one's top to the last one's
+    /// Where the shown lines are: from the first one's top to the last one's
     /// bottom.
     pub fn list_rect(&self, panel: Rect, scale: f32) -> Rect {
         let s = |n: usize| scaled(n, scale);
@@ -231,20 +323,24 @@ impl Sidebar {
         }
     }
 
-    /// The projects' names, in the order shown.
-    pub fn names(&self) -> Vec<String> {
-        self.projects.iter().map(|p| p.name.clone()).collect()
+    /// The projects' names and groups, in the order shown: what `order.txt` keeps.
+    pub fn order(&self) -> Vec<(String, Option<String>)> {
+        let projects = self.projects.iter();
+        projects
+            .map(|p| (p.name.clone(), p.group.clone()))
+            .collect()
     }
 
     /// Moves the project at place `from` to place `to` (places among the
-    /// projects, not rows); the ones between shift by one. The moved one stays
-    /// chosen if it was. Returns `false` if nothing moved.
-    pub fn move_project(&mut self, from: usize, to: usize) -> bool {
+    /// projects, not rows), into `group`; the ones between shift by one. The
+    /// moved one stays chosen if it was. Returns `false` if nothing changed.
+    fn move_project(&mut self, from: usize, to: usize, group: Option<String>) -> bool {
         let n = self.projects.len();
-        if from == to || from >= n || to >= n {
+        if from >= n || to >= n || (from == to && self.projects[from].group == group) {
             return false;
         }
-        let project = self.projects.remove(from);
+        let mut project = self.projects.remove(from);
+        project.group = group;
         self.projects.insert(to, project);
         if self.selected == from + 1 {
             self.selected = to + 1;
@@ -252,18 +348,62 @@ impl Sidebar {
         true
     }
 
-    /// The place among the projects for one dragged to `y`: the one there.
-    /// Past an end of the list, the one past it: the list then scrolls to
-    /// follow (see `fit`), or the first or the last.
-    pub fn project_slot(&self, panel: Rect, scale: f32, y: usize) -> usize {
-        let n = self.projects.len() as isize;
+    /// Alt+↑ (-1) or Alt+↓ (1): the project at place `from` one line up or down.
+    /// Within its group it changes places with the next one; at the group's
+    /// edge it goes past the group's name, into the group there, in the same
+    /// place. Up from the first one in a group, with none above: in no group.
+    pub fn shift(&mut self, from: usize, step: isize) -> bool {
+        let Some(project) = self.projects.get(from) else {
+            return false;
+        };
+        let group = project.group.clone();
+        let to = from as isize + step.signum();
+        match usize::try_from(to)
+            .ok()
+            .and_then(|to| self.projects.get(to))
+        {
+            Some(next) if next.group == group => self.move_project(from, to as usize, group),
+            Some(next) => {
+                let group = next.group.clone();
+                self.move_project(from, from, group)
+            }
+            None if to < 0 && group.is_some() => self.move_project(from, from, None),
+            None => false,
+        }
+    }
+
+    /// The chosen project, dragged to `y`: to the place of the one there, in its
+    /// group. Over a group's name it goes past it: into that group, first,
+    /// coming from above; into the one before it, last, from below. Past an end
+    /// of the list, one line past it: the list then scrolls to follow (see
+    /// `fit`), or the first or the last. Returns `false` if nothing changed.
+    pub fn drag_to(&mut self, panel: Rect, scale: f32, y: usize) -> bool {
+        let Some(from) = self.selected.checked_sub(1) else {
+            return false;
+        };
+        let lines = self.lines();
         let first = (panel.y + scaled(LIST_TOP, scale)) as isize;
         let row_h = scaled(ROW_HEIGHT, scale).max(1) as isize;
         let place = (y as isize - first).div_euclid(row_h);
-        let shown = self.shown() as isize;
         // Past an end: one step, not as far as the mouse went.
-        let place = place.clamp(-1, shown) + self.scroll as isize;
-        place.clamp(0, (n - 1).max(0)) as usize
+        let line = place.clamp(-1, self.shown() as isize) + self.scroll as isize;
+        let line = line.clamp(0, lines.len() as isize - 1) as usize;
+        let (to, group) = match lines[line] {
+            Line::Project(i) => (i, self.projects[i].group.clone()),
+            Line::Group(name) => {
+                // The group's first project is on the line after its name.
+                let first = match lines.get(line + 1) {
+                    Some(&Line::Project(i)) => i,
+                    _ => return false,
+                };
+                if from < first {
+                    (first - 1, Some(name.to_string()))
+                } else {
+                    (first, self.projects[first - 1].group.clone())
+                }
+            }
+        };
+        self.move_project(from, to, group)
     }
 
     /// The row at (x, y) in the window, if one is shown there.
@@ -292,9 +432,16 @@ pub fn empty_rect(panel: Rect, scale: f32) -> Rect {
     rect_at(panel, scale, scaled(LIST_TOP, scale))
 }
 
-/// Where the projects' title ("PROJECTS") goes: just above them.
+/// Where the projects' title ("PROJECTS", or the first group's name) goes:
+/// just above them.
 pub fn title_y(panel: Rect, scale: f32) -> usize {
-    panel.y + scaled(LIST_TOP - 24, scale)
+    panel.y + scaled(LIST_TOP - TITLE_ABOVE, scale)
+}
+
+/// Where a group's name goes in its line `r`: as far above the row under it as
+/// the title is.
+pub fn group_title_y(r: Rect, scale: f32) -> usize {
+    (r.y + r.h).saturating_sub(scaled(TITLE_ABOVE, scale))
 }
 
 /// Whether the row `r` fits above the footer: in a very short window not even
@@ -319,6 +466,7 @@ mod tests {
             hint: String::new(),
             current,
             live: Live::default(),
+            group: None,
         }
     }
 
@@ -379,26 +527,123 @@ mod tests {
         assert!(live.open && !live.busy);
     }
 
+    /// The names in the order shown, each with its group after a `/`.
+    fn names(sidebar: &Sidebar) -> Vec<String> {
+        let order = sidebar.order().into_iter();
+        order
+            .map(|(name, group)| match group {
+                Some(group) => format!("{group}/{name}"),
+                None => name,
+            })
+            .collect()
+    }
+
+    fn in_group(name: &str, group: &str) -> Entry {
+        Entry {
+            group: Some(group.into()),
+            ..entry(name, false)
+        }
+    }
+
+    const PANEL: Rect = Rect {
+        x: 8,
+        y: 8,
+        w: 280,
+        h: 600,
+    };
+
     #[test]
     fn moving_a_project() {
-        let names = ["api", "kel", "notes", "web"];
-        let mut sidebar = Sidebar::new(names.iter().map(|n| entry(n, false)).collect());
+        let names_ = ["api", "kel", "notes", "web"];
+        let mut sidebar = Sidebar::new(names_.iter().map(|n| entry(n, false)).collect());
         sidebar.select(4); // web (row 0 is home)
-        assert!(sidebar.move_project(3, 0));
-        assert_eq!(sidebar.names(), ["web", "api", "kel", "notes"]);
+        for _ in 0..3 {
+            assert!(sidebar.shift(sidebar.selected() - 1, -1));
+        }
+        assert_eq!(names(&sidebar), ["web", "api", "kel", "notes"]);
         assert_eq!(sidebar.selected(), 1); // web, still chosen
-        assert!(!sidebar.move_project(0, 4)); // no place 4
+        assert!(!sidebar.shift(0, -1)); // the first, in no group: stays
+        assert!(!sidebar.shift(3, 1)); // the last
         // Dragged to y: projects from 8 + 132, 32 high.
-        let panel = Rect {
-            x: 8,
-            y: 8,
-            w: 280,
-            h: 600,
-        };
-        assert_eq!(sidebar.project_slot(panel, 1.0, 142), 0);
-        assert_eq!(sidebar.project_slot(panel, 1.0, 212), 2);
-        assert_eq!(sidebar.project_slot(panel, 1.0, 62), 0); // above: the first
-        assert_eq!(sidebar.project_slot(panel, 1.0, 512), 3); // below: the last
+        assert!(sidebar.drag_to(PANEL, 1.0, 212)); // the 3rd place
+        assert_eq!(names(&sidebar), ["api", "kel", "web", "notes"]);
+        assert_eq!(sidebar.selected(), 3);
+        assert!(sidebar.drag_to(PANEL, 1.0, 62)); // above: the first
+        assert_eq!(names(&sidebar), ["web", "api", "kel", "notes"]);
+        assert!(!sidebar.drag_to(PANEL, 1.0, 142)); // there already
+        assert!(sidebar.drag_to(PANEL, 1.0, 512)); // below: the last
+        assert_eq!(names(&sidebar), ["api", "kel", "notes", "web"]);
+    }
+
+    #[test]
+    fn projects_in_groups() {
+        let mut sidebar = Sidebar::new(vec![
+            entry("vps", false),
+            in_group("kel", "major"),
+            in_group("pare", "major"),
+            in_group("bot", "minor"),
+        ]);
+        // The first group is the title's; the others, lines of their own.
+        assert_eq!(sidebar.title(), "PROJECTS");
+        let lines = sidebar.lines();
+        assert_eq!(
+            lines,
+            [
+                Line::Project(0),
+                Line::Group("major"),
+                Line::Project(1),
+                Line::Project(2),
+                Line::Group("minor"),
+                Line::Project(3),
+            ]
+        );
+        // Rows under the names: vps at 140, MAJOR at 172, kel at 204, pare 236,
+        // MINOR 268, bot 300; "Save" after a gap, at 348.
+        let y = |row| sidebar.row_rect(PANEL, 1.0, row).unwrap().y;
+        assert_eq!([y(1), y(2), y(3), y(4), y(5)], [140, 204, 236, 300, 348]);
+        let groups = sidebar.group_rects(PANEL, 1.0);
+        let at: Vec<_> = groups.iter().map(|(r, name)| (r.y, *name)).collect();
+        assert_eq!(at, [(172, "major"), (268, "minor")]);
+        assert_eq!(group_title_y(groups[0].0, 1.0), 172 + 32 - 24);
+        assert_eq!(sidebar.row_at(PANEL, 1.0, 50, 180), None); // a group's name
+
+        // Alt+↑↓ past a group's name: into the group there, in the same place.
+        sidebar.select(2); // kel
+        assert!(sidebar.shift(1, -1));
+        assert_eq!(names(&sidebar), ["vps", "kel", "major/pare", "minor/bot"]);
+        assert!(sidebar.shift(1, 1)); // back
+        assert!(sidebar.shift(2, 1)); // pare, into minor: first in it
+        assert_eq!(
+            names(&sidebar),
+            ["vps", "major/kel", "minor/pare", "minor/bot"]
+        );
+        assert!(sidebar.shift(2, 1)); // and past bot
+        assert_eq!(
+            names(&sidebar),
+            ["vps", "major/kel", "minor/bot", "minor/pare"]
+        );
+        assert!(!sidebar.shift(3, 1)); // the last
+        // The first, in a group: up, in none. In none already: it stays.
+        let mut grouped = Sidebar::new(vec![in_group("kel", "major"), entry("x", false)]);
+        assert_eq!(grouped.title(), "MAJOR");
+        assert!(grouped.shift(0, -1));
+        assert_eq!(names(&grouped), ["kel", "x"]);
+        assert!(!grouped.shift(0, -1));
+
+        // Dragged onto a group's name: past it, the way it came.
+        let mut sidebar = Sidebar::new(vec![
+            entry("vps", false),
+            in_group("kel", "major"),
+            in_group("bot", "minor"),
+        ]);
+        // vps at 140, MAJOR 172, kel 204, MINOR 236, bot 268.
+        sidebar.select(1); // vps, from above: first in major
+        assert!(sidebar.drag_to(PANEL, 1.0, 180));
+        assert_eq!(names(&sidebar), ["major/vps", "major/kel", "minor/bot"]);
+        // Now the title says MAJOR; kel at 172, MINOR 204, bot 236.
+        sidebar.select(3); // bot, from below onto MINOR: last in major
+        assert!(sidebar.drag_to(PANEL, 1.0, 210));
+        assert_eq!(names(&sidebar), ["major/vps", "major/kel", "major/bot"]);
     }
 
     #[test]
@@ -457,8 +702,12 @@ mod tests {
         sidebar.fit(panel, 1.0);
         assert_eq!(sidebar.hidden(), (5, 0));
         assert_eq!(at(&sidebar, 142 + 4 * 32), Some(10)); // p9, the last shown
-        // A project dragged above the list goes one place up, the list follows.
-        assert_eq!(sidebar.project_slot(panel, 1.0, 20), 4);
-        assert_eq!(sidebar.project_slot(panel, 1.0, 700), 9);
+        // p9 dragged above the list (p5..p9 shown): to the place just above
+        // it, p4's; the list follows.
+        sidebar.select(10);
+        assert!(sidebar.drag_to(panel, 1.0, 20));
+        assert_eq!(sidebar.selected(), 5);
+        assert!(sidebar.drag_to(panel, 1.0, 700)); // below: the last again
+        assert_eq!(sidebar.selected(), 10);
     }
 }

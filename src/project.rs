@@ -272,9 +272,12 @@ pub fn sidebar_entries(current: Option<&str>) -> Vec<Entry> {
     let Ok(dir) = dir() else {
         return Vec::new();
     };
-    let entries = names_ordered(&dir).into_iter().map(|name| {
+    let entries = arranged_in(&dir).into_iter().map(|(name, group)| {
         let here = current == Some(name.as_str());
-        entry(name, here)
+        Entry {
+            group,
+            ..entry(name, here)
+        }
     });
     entries.collect()
 }
@@ -285,28 +288,109 @@ pub fn names() -> Vec<String> {
 }
 
 /// The projects in `folder`, in the order you put them in the sidebar (see
-/// `ordered`).
+/// `arranged`).
 fn names_ordered(folder: &Path) -> Vec<String> {
-    ordered(names_in(folder), &read_order(folder))
+    let arranged = arranged_in(folder).into_iter();
+    arranged.map(|(name, _)| name).collect()
+}
+
+/// The projects in `folder` and their groups, as the sidebar lists them.
+fn arranged_in(folder: &Path) -> Vec<(String, Option<String>)> {
+    arranged(names_in(folder), &read_order(folder))
 }
 
 /// `names` (the projects there are, by name) in the order `order` lists them:
 /// the ones it lists first, as listed; the rest after them, by name (new ones).
 /// A name it lists that's gone is left out.
-fn ordered(mut names: Vec<String>, order: &[String]) -> Vec<String> {
-    let mut sorted: Vec<String> = Vec::new();
-    for name in order {
-        if names.contains(name) && !sorted.contains(name) {
-            sorted.push(name.clone());
-        }
-    }
-    names.retain(|name| !sorted.contains(name));
-    sorted.extend(names);
-    sorted
+#[cfg(test)]
+fn ordered(names: Vec<String>, order: &[String]) -> Vec<String> {
+    let arranged = arranged(names, order).into_iter();
+    arranged.map(|(name, _)| name).collect()
 }
 
-/// The order of the projects: `order.txt` next to them, a name a line. None
-/// written yet: an empty one (by name, then).
+/// `names` (the projects there are) in the order of `order.txt`'s `lines`, each
+/// in its group: a line `major:` starts the group "major", the names under it
+/// are in it (a project's name has no `:`). The ones above any group are in
+/// none, and come first; new ones (not listed) after them, by name; then the
+/// groups, each together, in the order they first come. A name it lists that's
+/// gone is left out, and a group with none.
+fn arranged(names: Vec<String>, lines: &[String]) -> Vec<(String, Option<String>)> {
+    let mut listed: Vec<(String, Option<String>)> = Vec::new();
+    let mut group: Option<String> = None;
+    for line in lines {
+        if let Some(name) = line.strip_suffix(':') {
+            group = Some(name.trim().to_string()).filter(|name| !name.is_empty());
+        } else if names.contains(line) && !listed.iter().any(|(n, _)| n == line) {
+            listed.push((line.clone(), group.clone()));
+        }
+    }
+    let new = names
+        .into_iter()
+        .filter(|name| !listed.iter().any(|(n, _)| n == name));
+    let mut groups: Vec<Option<String>> = vec![None];
+    for (_, group) in &listed {
+        if !groups.contains(group) {
+            groups.push(group.clone());
+        }
+    }
+    let mut new = Some(new);
+    let mut arranged = Vec::with_capacity(listed.len());
+    for group in &groups {
+        arranged.extend(listed.iter().filter(|(_, g)| g == group).cloned());
+        if let Some(new) = new.take() {
+            arranged.extend(new.map(|name| (name, None)));
+        }
+    }
+    arranged
+}
+
+/// `order.txt`'s lines for `order`: the names, and a group's name with a `:`
+/// before its projects.
+fn order_lines(order: &[(String, Option<String>)]) -> Vec<String> {
+    let mut lines = Vec::with_capacity(order.len());
+    let mut group: Option<&str> = None;
+    for (name, g) in order {
+        if g.as_deref() != group {
+            group = g.as_deref();
+            // Back to none (there are none after a group in the sidebar): ":".
+            lines.push(format!("{}:", group.unwrap_or("")));
+        }
+        lines.push(name.clone());
+    }
+    lines
+}
+
+/// Puts the project `name` in `group` (`None`: in none), last in it; a group
+/// not there yet comes last.
+pub fn set_group(name: &str, group: Option<&str>) -> anyhow::Result<()> {
+    set_group_in(&dir()?, name, group)
+}
+
+/// `set_group`, of a project in `folder`.
+fn set_group_in(folder: &Path, name: &str, group: Option<&str>) -> anyhow::Result<()> {
+    let mut order = arranged_in(folder);
+    let Some(at) = order.iter().position(|(n, _)| n == name) else {
+        return Ok(()); // no such project: nothing to put anywhere
+    };
+    let group = group.map(str::to_string);
+    if order[at].1 == group {
+        return Ok(());
+    }
+    order.remove(at);
+    let last = order.iter().rposition(|(_, g)| *g == group);
+    let to = match (last, &group) {
+        (Some(last), _) => last + 1,
+        // In none, and none are: first.
+        (None, None) => 0,
+        (None, Some(_)) => order.len(),
+    };
+    order.insert(to, (name.to_string(), group));
+    write_order(folder, &order_lines(&order))
+}
+
+/// The order of the projects: `order.txt` next to them, a name a line, and
+/// their groups' names (see `arranged`). None written yet: an empty one (by
+/// name, then).
 fn read_order(folder: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(folder.join(ORDER_FILE)).unwrap_or_default();
     text.lines()
@@ -316,15 +400,16 @@ fn read_order(folder: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Keeps `names` as the projects' order (dragged in the sidebar, or Alt+↑↓).
-pub fn save_order(names: &[String]) -> anyhow::Result<()> {
-    write_order(&dir()?, names)
+/// Keeps `order` as the projects' order and groups (dragged in the sidebar, or
+/// Alt+↑↓).
+pub fn save_order(order: &[(String, Option<String>)]) -> anyhow::Result<()> {
+    write_order(&dir()?, &order_lines(order))
 }
 
-/// Writes `names` as the order of the projects in `folder`.
-fn write_order(folder: &Path, names: &[String]) -> anyhow::Result<()> {
+/// Writes `lines` as `order.txt` of the projects in `folder`.
+fn write_order(folder: &Path, lines: &[String]) -> anyhow::Result<()> {
     std::fs::create_dir_all(folder)?;
-    let text: String = names.iter().map(|name| format!("{name}\n")).collect();
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
     std::fs::write(folder.join(ORDER_FILE), text).context("can't save the projects' order")
 }
 
@@ -391,6 +476,7 @@ fn entry(name: String, here: bool) -> Entry {
         hint,
         current: here,
         live: Default::default(), // App knows: `update_live`
+        group: None,              // `order.txt` says: `sidebar_entries`
     }
 }
 
@@ -452,7 +538,7 @@ pub fn rename(old: &str, new: &str) -> anyhow::Result<()> {
             .into_iter()
             .map(|name| if name == old { new.to_string() } else { name })
             .collect();
-        save_order(&order)?;
+        write_order(&dir, &order)?;
     }
     Ok(())
 }
@@ -580,6 +666,67 @@ mod tests {
         // "old" is gone, a second "kel" doesn't count.
         let order = names(&["web", "old", "kel", "kel"]);
         assert_eq!(ordered(there, &order), ["web", "kel", "api", "notes"]);
+    }
+
+    #[test]
+    fn projects_in_groups() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let there = names(&["api", "kel", "new", "notes", "vps", "web"]);
+        // vps in none; kel and web in "major", notes in "minor", api in
+        // "major" again (written by hand): with the other two. new: unlisted.
+        let lines = names(&[
+            "vps", "major:", "kel", "web", "minor:", "notes", "major:", "api",
+        ]);
+        let arranged = arranged(there, &lines);
+        let group = |g: &str| Some(g.to_string());
+        assert_eq!(
+            arranged,
+            [
+                ("vps".to_string(), None),
+                ("new".to_string(), None),
+                ("kel".to_string(), group("major")),
+                ("web".to_string(), group("major")),
+                ("api".to_string(), group("major")),
+                ("notes".to_string(), group("minor")),
+            ]
+        );
+        // Written back: each group's name once, before its projects.
+        assert_eq!(
+            order_lines(&arranged),
+            [
+                "vps", "new", "major:", "kel", "web", "api", "minor:", "notes"
+            ]
+        );
+    }
+
+    #[test]
+    fn putting_a_project_in_a_group() {
+        let folder = std::env::temp_dir().join(format!("kel-test-group-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["api", "kel", "notes", "web"] {
+            std::fs::write(folder.join(format!("{name}.toml")), "folder = 'x'\n").unwrap();
+        }
+        let lines = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        write_order(&folder, &lines(&["api", "notes", "major:", "kel", "web"])).unwrap();
+        // Into a group there: last in it.
+        set_group_in(&folder, "api", Some("major")).unwrap();
+        assert_eq!(
+            read_order(&folder),
+            lines(&["notes", "major:", "kel", "web", "api"])
+        );
+        // A new group: last.
+        set_group_in(&folder, "notes", Some("lab")).unwrap();
+        assert_eq!(
+            read_order(&folder),
+            lines(&["major:", "kel", "web", "api", "lab:", "notes"])
+        );
+        // Out of them: first, in none; "lab" with none in it is gone.
+        set_group_in(&folder, "notes", None).unwrap();
+        assert_eq!(
+            read_order(&folder),
+            lines(&["notes", "major:", "kel", "web", "api"])
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

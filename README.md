@@ -147,7 +147,12 @@ type in the palette: `Save the tabs as project: myapp`. Then:
 - `kel myapp` in any shell opens it, or the sidebar, or the palette's `Open project`;
 - "Open in Kel" on its folder in Explorer opens it too;
 - double-click a tab to name it, give it a command, and say when that starts; F2 on a
-  project in the sidebar for its name and color;
+  project in the sidebar for its name, color and group;
+- groups: the sidebar shows each group's name over its projects (`MAJOR`, `MINOR`), the
+  ones in none first. A project's group is on its card (←→ the groups there are, or
+  type a new one); Alt+↑↓ or a drag past a group's name takes it into that group. They
+  live in `projects\order.txt` with the order, a group's name with a `:` before its
+  projects: edit it while Kel is closed to put the groups in another order;
 - ↑ in a project's tab brings back the commands typed in that tab, not all you typed
   anywhere: a tab with a name has its own history, the project's other tabs share one.
   Home keeps the shell's usual history. (PowerShell, bash, zsh.)

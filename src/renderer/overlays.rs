@@ -522,8 +522,15 @@ pub(super) fn draw_sidebar(
     let cursor = theme.accent_for(chrome.project.and_then(|(_, color)| color));
     let cursor = cursor_on.then_some(cursor);
     draw_logo(pixels, width, at, ui.px(3), theme.foreground, cursor);
+    // The title: the group of the first line shown, "PROJECTS" for none.
     let at = (panel.x + pad, sidebar::title_y(panel, layout.scale));
-    draw_ui_text(pixels, width, font, ui, "PROJECTS", at, text_w, dim);
+    draw_ui_text(pixels, width, font, ui, &sidebar.title(), at, text_w, dim);
+    // Each group's name over its projects, as the title is over the first.
+    for (r, name) in sidebar.group_rects(panel, layout.scale) {
+        let at = (panel.x + pad, sidebar::group_title_y(r, layout.scale));
+        let name = name.to_uppercase();
+        draw_ui_text(pixels, width, font, ui, &name, at, text_w, dim);
+    }
 
     let projects = sidebar.projects();
     for row in 0..sidebar.rows() {
@@ -566,7 +573,7 @@ pub(super) fn draw_sidebar(
     let (above, below) = sidebar.hidden();
     if above + below > 0 {
         let list = sidebar.list_rect(panel, layout.scale);
-        let n = projects.len();
+        let n = sidebar.lines().len();
         let top = list.y + list.h * above / n;
         let h = (list.h * (n - above - below) / n).max(ui.px(8));
         let x = panel.x + panel.w - b - ui.px(5);

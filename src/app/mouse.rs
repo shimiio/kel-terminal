@@ -148,9 +148,7 @@ impl App {
                 let start = crate::layout::scaled(TAB_DRAG_START, scale);
                 if drag.moving || y.abs_diff(drag.from_y) >= start {
                     drag.moving = true;
-                    let from = sidebar.selected().saturating_sub(1);
-                    let to = sidebar.project_slot(panel, scale, y);
-                    if sidebar.move_project(from, to) {
+                    if sidebar.drag_to(panel, scale, y) {
                         self.request_redraw();
                     }
                 }

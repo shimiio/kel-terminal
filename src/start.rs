@@ -173,6 +173,7 @@ mod tests {
             hint: String::new(),
             current: false,
             live: Live::default(),
+            group: None,
         };
         Start::new(names.iter().map(entry).collect(), backdrop::Choice::None)
     }

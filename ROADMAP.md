@@ -244,6 +244,13 @@ Each one gets tried on screen first. Alternates with stage 8: one feature, one l
       click on a tab opens its card too
 - [x] The projects' order in the sidebar: drag one, or Alt+↑↓; kept in `projects\order.txt`
       (new ones last, by name). The start screen stays by when they were used
+- [x] Groups of projects in the sidebar: a group's name over its projects, those in none
+      first ("PROJECTS"); the title says the group of the first line shown, scrolled.
+      A project's group on its card (F2: ←→ the groups there, or a new one typed);
+      Alt+↑↓ or a drag past a group's name: into it. In `order.txt` (`major:` before
+      its projects), no new file; new projects in none
+  - Later: a group folded (its name clicked), groups moved as a whole; finding a
+    project by typing its name in the sidebar
 - [x] Glass, a setting (`[glass]`, off by default): Windows' Acrylic (blur) or Mica behind
       the background and the frame, the theme's color over it (`opacity`) and a still grain
       (`grain`). A color's top byte says how clear it is, so letters' edges blend right;

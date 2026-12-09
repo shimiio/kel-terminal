@@ -1,6 +1,7 @@
 //! The card: a small box next to what it changes, for what was only in the
-//! project's file before. A project's name and color (F2 or a right click in the
-//! sidebar), a tab's name and command (double-click the tab, or a right click):
+//! project's file before. A project's name, color and group (F2 or a right click
+//! in the sidebar), a tab's name and command (double-click the tab, or a right
+//! click):
 //!
 //! ```text
 //!  ▶ server ×  >_ powershell
@@ -149,6 +150,9 @@ pub struct Field {
     pub swatches: Vec<Option<u32>>,
     /// A choice's field: what ←→ go through; it isn't typed. Empty for a text field.
     pub choices: &'static [&'static str],
+    /// A text field ←→ fill in too, with one of these (the groups there are);
+    /// typed, it can be another. Empty: ←→ move the cursor.
+    pub options: Vec<String>,
 }
 
 impl Field {
@@ -160,6 +164,7 @@ impl Field {
             text: TextField::new(text),
             swatches: Vec::new(),
             choices: &[],
+            options: Vec::new(),
         }
     }
 
@@ -264,9 +269,16 @@ impl Card {
         }
     }
 
-    /// The card of the project `name`: its name, and its color among `colors`
-    /// (the theme's) or a `#hex` of its own.
-    pub fn project(name: &str, color: Option<u32>, colors: &[u32]) -> Card {
+    /// The card of the project `name`: its name, its color among `colors` (the
+    /// theme's) or a `#hex` of its own, and its group, one of `groups` (those
+    /// there are) or a new one.
+    pub fn project(
+        name: &str,
+        color: Option<u32>,
+        colors: &[u32],
+        group: Option<&str>,
+        groups: &[String],
+    ) -> Card {
         let hex = color.map_or(String::new(), |c| format!("#{c:06x}"));
         let mut swatches: Vec<Option<u32>> = colors.iter().map(|&c| Some(c)).collect();
         swatches.push(None);
@@ -275,9 +287,23 @@ impl Card {
             ..Field::text("Color", "none", "←→ a color, or type a #hex", &hex)
         };
         let note = "A new name renames its file";
+        // ←→ through the groups, then none (empty), as the colors.
+        let mut options = groups.to_vec();
+        if !options.is_empty() {
+            options.push(String::new());
+        }
+        let group_note = if groups.is_empty() {
+            "Its projects together in the sidebar"
+        } else {
+            "←→ a group, or type a new one"
+        };
+        let group = Field {
+            options,
+            ..Field::text("Group", "none", group_note, group.unwrap_or(""))
+        };
         Card {
             target: Target::Project(name.to_string()),
-            fields: vec![Field::text("Name", "a name", note, name), color],
+            fields: vec![Field::text("Name", "a name", note, name), color, group],
             focus: 0,
             error: None,
         }
@@ -330,7 +356,25 @@ impl Card {
     /// ←→: the next choice or swatch. Returns `false` in a text field: there ←→
     /// move the cursor.
     pub fn step(&mut self, step: isize) -> bool {
-        self.step_choice(step) || self.step_swatch(step)
+        self.step_choice(step) || self.step_swatch(step) || self.step_option(step)
+    }
+
+    /// ←→ in a field with options (a group): the next one (or the first, from
+    /// one typed), round from the last to the first. Returns `false` elsewhere.
+    fn step_option(&mut self, step: isize) -> bool {
+        let field = &mut self.fields[self.focus];
+        let n = field.options.len() as isize;
+        if n == 0 {
+            return false;
+        }
+        let now = field.text.text().trim();
+        let next = match field.options.iter().position(|o| o == now) {
+            Some(i) => (i as isize + step).rem_euclid(n),
+            None if step > 0 => 0,
+            None => n - 1,
+        };
+        field.text = TextField::new(&field.options[next as usize]);
+        true
     }
 
     /// ←→ in a choice's field: the next one, round from the last to the first.
@@ -550,7 +594,7 @@ mod tests {
     #[test]
     fn a_project_s_color() {
         let colors = [0xf7768e, 0x9ece6a, 0x7aa2f7];
-        let mut card = Card::project("kel", Some(0x9ece6a), &colors);
+        let mut card = Card::project("kel", Some(0x9ece6a), &colors, None, &[]);
         card.next_field(1); // the color
         assert_eq!(card.color(), Ok(Some(0x9ece6a)));
         assert!(card.step_swatch(1));
@@ -571,13 +615,13 @@ mod tests {
         card.type_text("#12");
         assert!(card.color().is_err());
         // In the name ←→ are the cursor's.
-        card.next_field(1);
-        assert!(!card.step_swatch(1));
+        card.next_field(-1);
+        assert!(!card.step(1));
     }
 
     #[test]
     fn a_hex_is_at_most_6_digits() {
-        let mut card = Card::project("kel", None, &[0x112233]);
+        let mut card = Card::project("kel", None, &[0x112233], None, &[]);
         card.next_field(1); // the color, empty
         let typed = |card: &Card| card.value("Color").unwrap_or_default();
         card.type_text("#e0af68ff"); // a 7th and 8th: not typed
@@ -592,7 +636,7 @@ mod tests {
         card.type_text("9#");
         assert_eq!(typed(&card), "#e0af6");
         // Without a `#` it's a color too; one can be added at the start.
-        let mut card = Card::project("kel", None, &[]);
+        let mut card = Card::project("kel", None, &[], None, &[]);
         card.next_field(1);
         card.type_text(" E0AF68 ");
         assert_eq!(typed(&card), "E0AF68");
@@ -600,7 +644,7 @@ mod tests {
         card.type_text("#");
         assert_eq!(card.color(), Ok(Some(0xe0af68)));
         // A name takes anything.
-        card.next_field(1);
+        card.next_field(-1);
         card.type_text("my #1 project!");
         assert_eq!(card.value("Name").as_deref(), Some("kelmy #1 project!"));
     }
@@ -625,9 +669,37 @@ mod tests {
         let far = rect(Rect { x: 700, ..tab }, window, 1.0, 2);
         assert_eq!(far.x, 572);
         // Fields at 52..82 and 82..112.
-        let card_ = Card::project("kel", None, &[]);
+        let card_ = Card::project("kel", None, &[], None, &[]);
         assert_eq!(card_.field_at(card, 1.0, 100, 60), Some(0));
         assert_eq!(card_.field_at(card, 1.0, 100, 90), Some(1));
-        assert_eq!(card_.field_at(card, 1.0, 100, 130), None); // the keys' line
+        assert_eq!(card_.field_at(card, 1.0, 100, 130), Some(2)); // the group
+        assert_eq!(card_.field_at(card, 1.0, 100, 150), None); // the keys' line
+    }
+
+    #[test]
+    fn a_project_s_group() {
+        let groups = ["major".to_string(), "lab".to_string()];
+        let mut card = Card::project("kel", None, &[], Some("major"), &groups);
+        card.next_field(2); // the group
+        assert_eq!(card.value("Group").as_deref(), Some("major"));
+        // ←→ through the groups there are, then none.
+        assert!(card.step(1));
+        assert_eq!(card.value("Group").as_deref(), Some("lab"));
+        assert!(card.step(1));
+        assert_eq!(card.value("Group"), None);
+        assert!(card.step(1)); // round to the first
+        assert_eq!(card.value("Group").as_deref(), Some("major"));
+        // A new one, typed.
+        card.focused().jump(true);
+        card.type_text("-old");
+        assert_eq!(card.value("Group").as_deref(), Some("major-old"));
+        assert!(card.step(-1)); // not one there: from the end, none
+        assert_eq!(card.value("Group"), None);
+        // No groups yet: it's typed, ←→ are the cursor's.
+        let mut card = Card::project("kel", None, &[], None, &[]);
+        card.next_field(2);
+        assert!(!card.step(1));
+        card.type_text("major");
+        assert_eq!(card.value("Group").as_deref(), Some("major"));
     }
 }
