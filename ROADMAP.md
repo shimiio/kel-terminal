@@ -458,10 +458,13 @@ What is Windows-only today:
 - [x] Kel compiles on Linux and macOS; CI builds and tests all three
 - [x] Default shell `powershell.exe` (Linux/macOS: `$SHELL`)
 - [x] Default font Consolas (solved by the built-in JetBrains Mono)
-- [ ] Fallback fonts by the system's names: today only Windows' (Segoe UI Emoji, YaHei,
-      Malgun Gothic), so emoji and Chinese are the missing box there. And their formats:
-      Apple Color Emoji and Noto Color Emoji are pictures (sbix, CBDT: PNG), no outlines
-      to draw in one color either; newer Noto is COLR version 1 only
+- [x] Fallback fonts by each system's names: macOS Apple Color Emoji, Apple Symbols,
+      PingFang SC, Hiragino Sans GB, Apple SD Gothic Neo; Linux Noto Color Emoji, DejaVu
+      Sans, Noto Sans CJK SC, WenQuanYi Zen Hei. Their emoji are pictures (sbix, CBDT: a
+      PNG each, no outlines): read by ttf-parser, decoded (png), made smaller, each pixel
+      the mean of those it covers. Tried with Noto Color Emoji's file on Windows; CI
+      tests each system's own font (Linux's installed there)
+  - Later: Noto in COLR version 1 only (Fedora's): the missing box, as before
 - [ ] The config's comments speak of Windows (Settings > Fonts, `pwsh.exe` examples)
 - [x] Shell integration (the tab's folder, a command's start and end) for bash
 - [x] The same for zsh (macOS' shell), by its `ZDOTDIR`

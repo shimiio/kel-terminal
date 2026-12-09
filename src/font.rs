@@ -167,20 +167,29 @@ impl Font {
         }
     }
 
-    /// `c` at `size` in its own colors, if the font has them: an emoji of Segoe
-    /// UI Emoji. `None` for a letter without: `rasterize` draws it.
-    ///
-    /// The colors are in the font's COLR table, version 0: an emoji is a stack
-    /// of the font's outlines, its layers (😀: the face, then the eyes, then the
+    /// `c` at `size` in its own colors, if the font has them: an emoji. `None`
+    /// for a letter without: `rasterize` draws it. Two ways a font has them:
+    /// - Segoe UI Emoji (Windows): layers of outlines, see `layered`;
+    /// - Apple Color Emoji (macOS), Noto Color Emoji (Linux): a picture of
+    ///   each, see `picture`.
+    pub fn rasterize_color(&self, c: char, size: f32) -> Option<Glyph> {
+        let face = ttf_parser::Face::parse(self.0.as_slice(), self.1).ok()?;
+        let id = face.glyph_index(c)?;
+        match color_layers(&face, id.0) {
+            Some(layers) => self.layered(c, size, layers),
+            None => self.picture(&face, id, c, size),
+        }
+    }
+
+    /// `c` from its layers, in the font's COLR table, version 0: an emoji is a
+    /// stack of the font's outlines (😀: the face, then the eyes, then the
     /// mouth), each in one color of the CPAL table's palette. Each is drawn as
     /// a letter, and laid over those below in its color. Segoe UI Emoji also has
     /// version 1 (the same, with gradients): not read, the flat colors do at a
     /// letter's size.
-    pub fn rasterize_color(&self, c: char, size: f32) -> Option<Glyph> {
-        let face = ttf_parser::Face::parse(self.0.as_slice(), self.1).ok()?;
-        let id = face.glyph_index(c)?;
+    fn layered(&self, c: char, size: f32, layers: Vec<(u16, [f32; 4])>) -> Option<Glyph> {
         let scale = self.scale(size);
-        let layers: Vec<_> = color_layers(&face, id.0)?
+        let layers: Vec<_> = layers
             .into_iter()
             .filter_map(|(id, color)| {
                 let outline = self.0.outline_glyph(GlyphId(id).with_scale(scale))?;
@@ -228,6 +237,41 @@ impl Font {
         Some(Glyph {
             metrics,
             pixels: Pixels::Color(pixels),
+        })
+    }
+
+    /// `c` from the font's picture of it, made `size`'s: a PNG, in a few sizes
+    /// (strikes): Apple Color Emoji's sbix table (up to 160 pixels to the em),
+    /// Noto Color Emoji's CBDT (109). The one closest above `size` is taken
+    /// and made smaller, each pixel the mean of those it covers.
+    fn picture(
+        &self,
+        face: &ttf_parser::Face,
+        id: ttf_parser::GlyphId,
+        c: char,
+        size: f32,
+    ) -> Option<Glyph> {
+        let image = face.glyph_raster_image(id, size.ceil() as u16)?;
+        if !matches!(image.format, ttf_parser::RasterImageFormat::PNG) {
+            return None;
+        }
+        let (w, h, rgba) = decode_png(image.data)?;
+        // The picture's pixels to the screen's.
+        let k = size / image.pixels_per_em.max(1) as f32;
+        let width = ((w as f32 * k).round() as usize).max(1);
+        let height = ((h as f32 * k).round() as usize).max(1);
+        // Where it goes: its bottom left corner from the pen on the baseline,
+        // in the picture's pixels, y going up.
+        let metrics = Metrics {
+            xmin: (image.x as f32 * k).round() as i32,
+            ymin: (image.y as f32 * k).round() as i32,
+            width,
+            height,
+            advance_width: self.advance(c, size),
+        };
+        Some(Glyph {
+            metrics,
+            pixels: Pixels::Color(shrink(&rgba, (w, h), (width, height))),
         })
     }
 
@@ -302,6 +346,63 @@ fn be16(table: &[u8], at: usize) -> Option<usize> {
 fn be32(table: &[u8], at: usize) -> Option<usize> {
     let bytes = table.get(at..at + 4)?;
     Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
+}
+
+/// A PNG's width, height, and pixels: red, green, blue, alpha, a byte each.
+fn decode_png(data: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    // 8 bits a sample, and a palette's colors with their alpha.
+    decoder.set_transformations(
+        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let samples = info.color_type.samples();
+    let pixels = buffer.chunks_exact(samples).take(w * h);
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buffer[..w * h * 4].to_vec(),
+        png::ColorType::Rgb => pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => pixels.flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => pixels.flat_map(|p| [p[0], p[0], p[0], 255]).collect(),
+        png::ColorType::Indexed => return None, // `ALPHA` made it RGBA
+    };
+    Some((w, h, rgba))
+}
+
+/// A picture `from` (width, height; `rgba`, as `decode_png` gives it) made
+/// `to`'s size, smaller: each pixel the mean of those of the picture it
+/// covers, their colors weighted by their alpha (a clear pixel's color
+/// doesn't count). As `rasterize_color`'s pixels, `0xAARRGGBB`.
+fn shrink(rgba: &[u8], from: (usize, usize), to: (usize, usize)) -> Vec<u32> {
+    let ((w, h), (width, height)) = (from, to);
+    // The picture's pixels `i` of `n` on screen covers, on one axis.
+    let span = |i: usize, n: usize, of: usize| {
+        let start = i * of / n;
+        start..((i + 1) * of / n).max(start + 1).min(of)
+    };
+    let mut pixels = Vec::with_capacity(width * height);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0.0f32; 4];
+            let mut count = 0.0f32;
+            for sy in span(y, height, h) {
+                for sx in span(x, width, w) {
+                    let p = &rgba[(sy * w + sx) * 4..][..4];
+                    let a = p[3] as f32 / 255.0;
+                    for (total, value) in sum.iter_mut().zip([p[0], p[1], p[2]]) {
+                        *total += value as f32 / 255.0 * a;
+                    }
+                    sum[3] += a;
+                    count += 1.0;
+                }
+            }
+            let [r, g, b, a] = sum.map(|v| v / count.max(1.0));
+            pixels.push(argb(r, g, b, a));
+        }
+    }
+    pixels
 }
 
 /// A pixel of `rasterize_color`, `0xAARRGGBB`, from its colors times `a` (how
@@ -536,5 +637,48 @@ mod tests {
         let mut sorted = names[1..].to_vec();
         sorted.sort_by_key(|n| n.to_lowercase());
         assert_eq!(sorted, names[1..]);
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    /// A PNG of `w` x `h` pixels, `rgba` a byte each.
+    fn png(w: u32, h: u32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, w, h);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(data)
+            .unwrap();
+        file
+    }
+
+    #[test]
+    fn a_picture_read() {
+        let rgba = [255, 0, 0, 255, 0, 0, 255, 128];
+        let (w, h, pixels) = decode_png(&png(2, 1, png::ColorType::Rgba, &rgba)).unwrap();
+        assert_eq!((w, h, pixels.as_slice()), (2, 1, &rgba[..]));
+        // Without alpha: all covered.
+        let (_, _, pixels) = decode_png(&png(1, 1, png::ColorType::Rgb, &[1, 2, 3])).unwrap();
+        assert_eq!(pixels, [1, 2, 3, 255]);
+        assert!(decode_png(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_picture_made_smaller() {
+        // 4 x 2 to 2 x 1: each pixel the mean of a 2 x 2 square.
+        let red = [255, 0, 0, 255];
+        let clear = [0, 0, 0, 0];
+        let blue = [0, 0, 255, 255];
+        let rgba: Vec<u8> = [red, red, blue, clear, red, red, blue, clear].concat();
+        let pixels = shrink(&rgba, (4, 2), (2, 1));
+        assert_eq!(pixels[0], 0xff_ff_00_00);
+        // Half clear: half covered, and still blue (the clear one's black doesn't count).
+        assert_eq!(pixels[1], 0x80_00_00_ff);
     }
 }

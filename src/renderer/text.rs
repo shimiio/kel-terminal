@@ -199,7 +199,15 @@ pub(super) fn glyph<'a>(
         } else {
             size
         };
-        fallback.rasterize(c, size)
+        let glyph = fallback.rasterize(c, size);
+        // Only the emoji font has it, and it has no outlines (macOS' and
+        // Linux's: pictures): in its colors, in its cell.
+        match &glyph.pixels {
+            Pixels::Coverage(map) if map.is_empty() => {
+                color_glyph(fallbacks, c, size, room).unwrap_or(glyph)
+            }
+            _ => glyph,
+        }
     })
 }
 

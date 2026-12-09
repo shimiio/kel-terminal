@@ -25,6 +25,8 @@ fontdb = "0.24.0"
 unicode-width = "0.2"
 ttf-parser = "0.25.1"
 ab_glyph = "0.2.32"
+# Emoji that are pictures in their font (Apple Color Emoji, Noto Color Emoji).
+png = "0.18.1"
 
 # Only while building: the icon into kel.exe (see build.rs). winresource runs the
 # Windows SDK's rc.exe; png writes the icon's pictures.
