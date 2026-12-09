@@ -6,6 +6,8 @@
 //! can all be tested with plain values.
 
 use crate::palette::Item;
+use crate::shortcuts::{Bindings, Chord};
+use std::sync::LazyLock;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 /// Something Kel does: one of its shortcuts, or a line in the command palette.
@@ -108,157 +110,26 @@ pub fn command_key(mods: ModifiersState) -> bool {
 /// Uses the physical key (its place on the keyboard), so shortcuts work with
 /// any layout, Cyrillic too.
 pub fn shortcut(key: PhysicalKey, mods: ModifiersState) -> Option<Action> {
-    shortcut_on(key, mods, MAC)
+    let PhysicalKey::Code(code) = key else {
+        return None;
+    };
+    DEFAULTS.action(Chord::pressed(code, mods))
 }
 
+/// This system's shortcuts (see `shortcuts`).
+static DEFAULTS: LazyLock<Bindings> = LazyLock::new(|| Bindings::defaults(MAC));
+
 /// `shortcut` on a Mac (`mac`) or not: both are tested everywhere.
+#[cfg(test)]
 fn shortcut_on(key: PhysicalKey, mods: ModifiersState, mac: bool) -> Option<Action> {
     let PhysicalKey::Code(code) = key else {
         return None;
     };
-    if mac {
-        mac_shortcut(code, mods)
-    } else {
-        pc_shortcut(code, mods)
-    }
+    Bindings::defaults(mac).action(Chord::pressed(code, mods))
 }
 
-/// Tab 1…8 by its digit key.
-fn tab_number(code: KeyCode) -> Option<usize> {
-    let digits = [
-        KeyCode::Digit1,
-        KeyCode::Digit2,
-        KeyCode::Digit3,
-        KeyCode::Digit4,
-        KeyCode::Digit5,
-        KeyCode::Digit6,
-        KeyCode::Digit7,
-        KeyCode::Digit8,
-    ];
-    digits
-        .iter()
-        .position(|&digit| digit == code)
-        .map(|i| i + 1)
-}
-
-/// Kel's shortcuts on Windows and Linux.
-fn pc_shortcut(code: KeyCode, mods: ModifiersState) -> Option<Action> {
-    // Every shortcut uses Ctrl. Not with Alt: Ctrl+Alt is AltGr on many layouts,
-    // and AltGr types letters (Polish AltGr+C is `ć`, not a Ctrl+C). Except the
-    // arrows: they type nothing, with AltGr neither.
-    if mods.control_key() && mods.alt_key() && !mods.shift_key() {
-        return match code {
-            KeyCode::ArrowRight => Some(Action::NextProject),
-            KeyCode::ArrowLeft => Some(Action::PreviousProject),
-            _ => None,
-        };
-    }
-    if !mods.control_key() || mods.alt_key() {
-        return None;
-    }
-    let action = match (code, mods.shift_key()) {
-        // (key, with Shift?)
-        (KeyCode::KeyT, true) => Action::NewTab,
-        (KeyCode::KeyW, true) => Action::CloseTab,
-        (KeyCode::Tab, false) => Action::NextTab,
-        (KeyCode::Tab, true) => Action::PreviousTab,
-        (code, false) if tab_number(code).is_some() => Action::GoToTab(tab_number(code)?),
-        (KeyCode::Digit9, false) => Action::LastTab, // like browsers
-        (KeyCode::PageUp, true) => Action::MoveTabLeft, // like browsers too
-        (KeyCode::PageDown, true) => Action::MoveTabRight,
-        (KeyCode::KeyV, true) => Action::Paste,
-        (KeyCode::KeyC, true) => Action::Copy,
-        (KeyCode::KeyC, false) => Action::Interrupt,
-        // With or without Shift: Ctrl+Shift+= is Ctrl++.
-        (KeyCode::Equal, _) => Action::ZoomIn,
-        (KeyCode::Minus, _) => Action::ZoomOut,
-        (KeyCode::Digit0, _) => Action::ZoomReset,
-        (KeyCode::Comma, _) => Action::Settings,
-        (KeyCode::KeyP, true) => Action::Palette,
-        (KeyCode::KeyF, true) => Action::Find,
-        // Not Ctrl+Space: PowerShell's list of completions, nvim's too.
-        (KeyCode::KeyA, true) => Action::Ask,
-        (KeyCode::KeyB, true) => Action::Sidebar, // like VS Code's Ctrl+B
-        (KeyCode::KeyH, true) => Action::OpenHome,
-        (KeyCode::KeyR, true) => Action::RunTabCommand,
-        (KeyCode::KeyE, true) => Action::EditTab,
-        // Ctrl+? : the question mark's key. Not F1, which programs have (htop,
-        // mc, nvim: their own help); not Ctrl+/ alone, which nvim plugins use.
-        (KeyCode::Slash, true) => Action::Help,
-        _ => return None,
-    };
-    Some(action)
-}
-
-/// Kel's shortcuts on a Mac: with Cmd, as its other apps have them. Ctrl is
-/// the shell's there, as in Terminal (Ctrl+C, Ctrl+R, Ctrl+T), so Cmd needs no
-/// Shift to stay out of its way; but Ctrl+Tab, which Terminal has too. Cmd+Q,
-/// Cmd+H and Cmd+M are Kel's own: the Mac's menu would quit without saving.
-fn mac_shortcut(code: KeyCode, mods: ModifiersState) -> Option<Action> {
-    let (cmd, ctrl, alt, shift) = (
-        mods.super_key(),
-        mods.control_key(),
-        mods.alt_key(),
-        mods.shift_key(),
-    );
-    if ctrl && !cmd && !alt {
-        return match (code, shift) {
-            (KeyCode::Tab, false) => Some(Action::NextTab),
-            (KeyCode::Tab, true) => Some(Action::PreviousTab),
-            (KeyCode::KeyC, false) => Some(Action::Interrupt),
-            _ => None,
-        };
-    }
-    if !cmd || ctrl {
-        return None;
-    }
-    // Cmd+Option: the arrows only. Option types letters on a Mac.
-    if alt {
-        return match (code, shift) {
-            (KeyCode::ArrowRight, false) => Some(Action::NextProject),
-            (KeyCode::ArrowLeft, false) => Some(Action::PreviousProject),
-            _ => None,
-        };
-    }
-    let action = match (code, shift) {
-        // (key, with Shift?)
-        (KeyCode::KeyT, false) => Action::NewTab,
-        (KeyCode::KeyW, false) => Action::CloseTab,
-        // Cmd+} and Cmd+{, as Safari and Terminal.
-        (KeyCode::BracketRight, true) => Action::NextTab,
-        (KeyCode::BracketLeft, true) => Action::PreviousTab,
-        (code, false) if tab_number(code).is_some() => Action::GoToTab(tab_number(code)?),
-        (KeyCode::Digit9, false) => Action::LastTab,
-        // A Mac's keyboard has no PageUp: the arrows, as iTerm.
-        (KeyCode::ArrowLeft, true) => Action::MoveTabLeft,
-        (KeyCode::ArrowRight, true) => Action::MoveTabRight,
-        (KeyCode::KeyV, false) => Action::Paste,
-        (KeyCode::KeyC, false) => Action::Copy,
-        (KeyCode::Equal, _) => Action::ZoomIn,
-        (KeyCode::Minus, _) => Action::ZoomOut,
-        (KeyCode::Digit0, _) => Action::ZoomReset,
-        (KeyCode::Comma, false) => Action::Settings,
-        (KeyCode::KeyP, true) => Action::Palette,
-        (KeyCode::KeyF, false) => Action::Find,
-        // With Shift: Cmd+A is "select all" in Mac apps.
-        (KeyCode::KeyA, true) => Action::Ask,
-        (KeyCode::KeyB, false) => Action::Sidebar,
-        // Cmd+H alone hides, on every Mac.
-        (KeyCode::KeyH, true) => Action::OpenHome,
-        (KeyCode::KeyR, false) => Action::RunTabCommand,
-        (KeyCode::KeyE, false) => Action::EditTab,
-        // Cmd+?, as the Help menu of Mac apps.
-        (KeyCode::Slash, true) => Action::Help,
-        (KeyCode::KeyQ, false) => Action::Quit,
-        (KeyCode::KeyH, false) => Action::Hide,
-        (KeyCode::KeyM, false) => Action::Minimize,
-        _ => return None,
-    };
-    Some(action)
-}
-
-/// Kel's actions as the command palette lists them, with their shortcuts from the
-/// table above (a test checks they match).
+/// Kel's actions as the command palette lists them, with their shortcuts (see
+/// `shortcuts`).
 pub fn palette_items() -> Vec<Item> {
     palette_items_on(MAC)
 }
@@ -266,115 +137,55 @@ pub fn palette_items() -> Vec<Item> {
 /// The shortcut of `action`, as the palette shows it ("Ctrl+Shift+T"); empty
 /// for one without. The palette's own isn't in its list: it's open by then.
 pub fn hint(action: &Action) -> String {
-    if *action == Action::Palette {
-        return if MAC { "Cmd+Shift+P" } else { "Ctrl+Shift+P" }.into();
-    }
-    palette_items()
-        .into_iter()
-        .find(|item| item.action == *action)
-        .map(|item| item.hint)
-        .unwrap_or_default()
+    hint_in(&DEFAULTS, action, MAC)
+}
+
+/// `hint` in `bindings`, written as a Mac (`mac`) or not.
+fn hint_in(bindings: &Bindings, action: &Action, mac: bool) -> String {
+    let chord = bindings.chord(action);
+    chord.map(|chord| chord.name(mac)).unwrap_or_default()
 }
 
 /// `palette_items` on a Mac (`mac`) or not: each has its keys.
 fn palette_items_on(mac: bool) -> Vec<Item> {
-    let item = |label: &str, pc: &str, on_mac: &str, action| Item {
+    let bindings = Bindings::defaults(mac);
+    let item = |label: &str, action| Item {
         label: label.into(),
-        hint: if mac { on_mac } else { pc }.into(),
+        hint: hint_in(&bindings, &action, mac),
         action,
     };
     let mut items = vec![
-        item("New tab", "Ctrl+Shift+T", "Cmd+T", Action::NewTab),
-        item("Close tab", "Ctrl+Shift+W", "Cmd+W", Action::CloseTab),
-        item("Next tab", "Ctrl+Tab", "Cmd+Shift+]", Action::NextTab),
-        item(
-            "Previous tab",
-            "Ctrl+Shift+Tab",
-            "Cmd+Shift+[",
-            Action::PreviousTab,
-        ),
-        item("Last tab", "Ctrl+9", "Cmd+9", Action::LastTab),
-        item(
-            "Move tab left",
-            "Ctrl+Shift+PageUp",
-            "Cmd+Shift+←",
-            Action::MoveTabLeft,
-        ),
-        item(
-            "Move tab right",
-            "Ctrl+Shift+PageDown",
-            "Cmd+Shift+→",
-            Action::MoveTabRight,
-        ),
-        item(
-            "Edit tab: name and command",
-            "Ctrl+Shift+E",
-            "Cmd+E",
-            Action::EditTab,
-        ),
-        item("Paste", "Ctrl+Shift+V", "Cmd+V", Action::Paste),
-        item("Copy the selection", "Ctrl+Shift+C", "Cmd+C", Action::Copy),
-        item("Find in the output", "Ctrl+Shift+F", "Cmd+F", Action::Find),
-        item(
-            "Ask for a command: a local AI",
-            "Ctrl+Shift+A",
-            "Cmd+Shift+A",
-            Action::Ask,
-        ),
-        item(
-            "Projects: the sidebar",
-            "Ctrl+Shift+B",
-            "Cmd+B",
-            Action::Sidebar,
-        ),
-        item(
-            "Home: its start screen",
-            "Ctrl+Shift+H",
-            "Cmd+Shift+H",
-            Action::OpenHome,
-        ),
-        item(
-            "Next open project",
-            "Ctrl+Alt+→",
-            "Cmd+Option+→",
-            Action::NextProject,
-        ),
-        item(
-            "Previous open project",
-            "Ctrl+Alt+←",
-            "Cmd+Option+←",
-            Action::PreviousProject,
-        ),
-        item(
-            "Run the tab's command",
-            "Ctrl+Shift+R",
-            "Cmd+R",
-            Action::RunTabCommand,
-        ),
-        item(
-            "Stop the running command",
-            "Ctrl+C",
-            "Ctrl+C",
-            Action::Interrupt,
-        ),
-        item("Zoom in: bigger font", "Ctrl+=", "Cmd+=", Action::ZoomIn),
-        item("Zoom out: smaller font", "Ctrl+-", "Cmd+-", Action::ZoomOut),
-        item("Reset zoom", "Ctrl+0", "Cmd+0", Action::ZoomReset),
-        item("Settings", "Ctrl+,", "Cmd+,", Action::Settings),
-        item("Open the config file", "", "", Action::OpenConfig),
-        item(
-            "Help: keys and settings",
-            "Ctrl+Shift+/",
-            "Cmd+Shift+/",
-            Action::Help,
-        ),
+        item("New tab", Action::NewTab),
+        item("Close tab", Action::CloseTab),
+        item("Next tab", Action::NextTab),
+        item("Previous tab", Action::PreviousTab),
+        item("Last tab", Action::LastTab),
+        item("Move tab left", Action::MoveTabLeft),
+        item("Move tab right", Action::MoveTabRight),
+        item("Edit tab: name and command", Action::EditTab),
+        item("Paste", Action::Paste),
+        item("Copy the selection", Action::Copy),
+        item("Find in the output", Action::Find),
+        item("Ask for a command: a local AI", Action::Ask),
+        item("Projects: the sidebar", Action::Sidebar),
+        item("Home: its start screen", Action::OpenHome),
+        item("Next open project", Action::NextProject),
+        item("Previous open project", Action::PreviousProject),
+        item("Run the tab's command", Action::RunTabCommand),
+        item("Stop the running command", Action::Interrupt),
+        item("Zoom in: bigger font", Action::ZoomIn),
+        item("Zoom out: smaller font", Action::ZoomOut),
+        item("Reset zoom", Action::ZoomReset),
+        item("Settings", Action::Settings),
+        item("Open the config file", Action::OpenConfig),
+        item("Help: keys and settings", Action::Help),
     ];
     // A Mac's own, which Windows and Linux leave to the window's buttons.
     if mac {
         items.extend([
-            item("Minimize the window", "", "Cmd+M", Action::Minimize),
-            item("Hide Kel", "", "Cmd+H", Action::Hide),
-            item("Quit Kel", "", "Cmd+Q", Action::Quit),
+            item("Minimize the window", Action::Minimize),
+            item("Hide Kel", Action::Hide),
+            item("Quit Kel", Action::Quit),
         ]);
     }
     items
@@ -796,66 +607,34 @@ mod tests {
         assert_eq!(shortcut(key(KeyCode::KeyC), CTRL_SHIFT), Some(Action::Copy));
     }
 
-    /// "Ctrl+Shift+T" → the T key with Ctrl and Shift held.
-    fn parse_hint(hint: &str) -> (PhysicalKey, ModifiersState) {
-        let mut mods = ModifiersState::empty();
-        let mut parts: Vec<&str> = hint.split('+').collect();
-        // Ctrl+- and Ctrl+= : the last part is the key, even when it's a `+`-less sign.
-        let last = parts.pop().unwrap();
-        for part in parts {
-            match part {
-                "Ctrl" => mods |= ModifiersState::CONTROL,
-                "Shift" => mods |= ModifiersState::SHIFT,
-                "Alt" | "Option" => mods |= ModifiersState::ALT,
-                "Cmd" => mods |= ModifiersState::SUPER,
-                _ => panic!("unknown modifier in {hint}"),
-            }
-        }
-        let code = match last {
-            "Tab" => KeyCode::Tab,
-            "→" => KeyCode::ArrowRight,
-            "←" => KeyCode::ArrowLeft,
-            "PageUp" => KeyCode::PageUp,
-            "PageDown" => KeyCode::PageDown,
-            "=" => KeyCode::Equal,
-            "-" => KeyCode::Minus,
-            "," => KeyCode::Comma,
-            "/" => KeyCode::Slash,
-            "0" => KeyCode::Digit0,
-            "9" => KeyCode::Digit9,
-            "[" => KeyCode::BracketLeft,
-            "]" => KeyCode::BracketRight,
-            "A" => KeyCode::KeyA,
-            "B" => KeyCode::KeyB,
-            "C" => KeyCode::KeyC,
-            "E" => KeyCode::KeyE,
-            "F" => KeyCode::KeyF,
-            "H" => KeyCode::KeyH,
-            "R" => KeyCode::KeyR,
-            "M" => KeyCode::KeyM,
-            "P" => KeyCode::KeyP,
-            "Q" => KeyCode::KeyQ,
-            "T" => KeyCode::KeyT,
-            "V" => KeyCode::KeyV,
-            "W" => KeyCode::KeyW,
-            _ => panic!("add {last} to parse_hint"),
-        };
-        (PhysicalKey::Code(code), mods)
-    }
-
+    /// The palette shows each action's shortcut, as each system writes it.
     #[test]
-    fn palette_hints_are_the_real_shortcuts() {
-        for mac in [false, true] {
-            // Not those without a shortcut ("Open the config file").
-            for item in palette_items_on(mac)
-                .into_iter()
-                .filter(|i| !i.hint.is_empty())
-            {
-                let (key, mods) = parse_hint(&item.hint);
-                let found = shortcut_on(key, mods, mac);
-                assert_eq!(found, Some(item.action), "{} (mac: {mac})", item.label);
-            }
-        }
+    fn palette_hints() {
+        let hints = |mac| -> Vec<(String, String)> {
+            let items = palette_items_on(mac).into_iter();
+            items.map(|item| (item.label, item.hint)).collect()
+        };
+        let has = |mac, label: &str, hint: &str| {
+            let found = hints(mac).into_iter().find(|(l, _)| l == label);
+            assert_eq!(
+                found.map(|(_, h)| h).as_deref(),
+                Some(hint),
+                "{label} (mac: {mac})"
+            );
+        };
+        has(false, "New tab", "Ctrl+Shift+T");
+        has(true, "New tab", "Cmd+T");
+        // The first of several: Cmd+Shift+], not Ctrl+Tab.
+        has(true, "Next tab", "Cmd+Shift+]");
+        has(false, "Next open project", "Ctrl+Alt+→");
+        has(true, "Next open project", "Cmd+Option+→");
+        has(false, "Zoom in: bigger font", "Ctrl+=");
+        has(false, "Open the config file", "");
+        // The palette's own, though it doesn't list itself.
+        assert_eq!(
+            hint_in(&Bindings::defaults(false), &Action::Palette, false),
+            "Ctrl+Shift+P"
+        );
     }
 
     /// A Mac's keys, as Mac apps have them; Ctrl is the shell's.

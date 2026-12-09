@@ -38,6 +38,7 @@
 //! - `session`: a project's tabs keep what they showed, for the next time it opens.
 //! - `settings`: the settings panel (Ctrl+,): its settings, what's changed, the
 //!   chosen line.
+//! - `shortcuts`: Kel's shortcuts as a table, each system's: which keys do what.
 //! - `sidebar`: the panel of projects (the sidebar button, Ctrl+Shift+B).
 //! - `card`: the small box for changing a tab's name and command.
 //! - `start`: the start screen of a new home: the recent projects.
@@ -82,6 +83,7 @@ pub mod settings;
 pub mod setup;
 pub mod shell;
 pub mod shell_integration;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod start;
 pub mod tab;
