@@ -202,7 +202,7 @@ fn settings_lines(config: &Config) -> Vec<Line> {
         Some(accent) => color("accent", accent, "home's color"),
         None => row("accent", "none", "home's color: the text's"),
     };
-    vec![
+    wrapped(vec![
         title("SETTINGS"),
         row(
             &keys::hint(&keys::Action::Settings),
@@ -350,7 +350,50 @@ fn settings_lines(config: &Config) -> Vec<Line> {
             &config.ai.check.to_string(),
             "PowerShell: do its parts exist",
         ),
-    ]
+    ])
+}
+
+/// The widest a value is, in letters, before it goes on to the next line.
+/// Its column is as wide as the widest value: one long one (`solid_for`'s seven
+/// names) took the notes of all far to the right, and two columns room.
+const VALUE_WIDTH: usize = 24;
+
+/// Each value wider than `VALUE_WIDTH` broken between its words, the rest on
+/// the lines under it, with no key or note: `solid_for  claude codex gemini`,
+/// then `aider opencode copilot`, `crush`. A word wider than it stays whole.
+fn wrapped(lines: Vec<Line>) -> Vec<Line> {
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let Line::Row {
+            key,
+            value,
+            note,
+            color,
+        } = line
+        else {
+            out.push(line);
+            continue;
+        };
+        let mut parts: Vec<String> = Vec::new();
+        for word in value.split(' ') {
+            match parts.last_mut() {
+                Some(part) if part.chars().count() + 1 + word.chars().count() <= VALUE_WIDTH => {
+                    part.push(' ');
+                    part.push_str(word);
+                }
+                _ => parts.push(word.to_string()),
+            }
+        }
+        let mut parts = parts.into_iter();
+        out.push(Line::Row {
+            key,
+            value: parts.next().unwrap_or_default(),
+            note,
+            color,
+        });
+        out.extend(parts.map(|part| row("", &part, "")));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -411,6 +454,46 @@ mod tests {
             Some(("#569cd6".to_string(), Some(0x569cd6)))
         );
         assert_eq!(value("project_colors").unwrap().0, "8 colors");
+    }
+
+    #[test]
+    fn a_long_value_on_lines_of_its_own() {
+        let help = Help::new(&Config::default());
+        let settings = &help.columns()[1];
+        let at = settings
+            .iter()
+            .position(|line| matches!(line, Line::Row { key, .. } if key == "solid_for"))
+            .unwrap();
+        let values: Vec<_> = settings[at..at + 4]
+            .iter()
+            .map(|line| match line {
+                Line::Row {
+                    key, value, note, ..
+                } => (key.as_str(), value.as_str(), note.as_str()),
+                _ => panic!("{line:?}"),
+            })
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("solid_for", "claude codex gemini", "and full-screen ones"),
+                ("", "aider opencode copilot", ""),
+                ("", "crush", ""),
+                ("solid_color", "none", "the background's"),
+            ]
+        );
+        // A word wider than a line stays whole; short ones as they are.
+        let lines = wrapped(vec![
+            row("shell", &"x".repeat(30), "new tabs"),
+            row("a", "b c", ""),
+        ]);
+        assert_eq!(
+            lines,
+            [
+                row("shell", &"x".repeat(30), "new tabs"),
+                row("a", "b c", "")
+            ]
+        );
     }
 
     #[test]
