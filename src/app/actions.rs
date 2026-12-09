@@ -326,16 +326,16 @@ impl App {
         }
     }
 
-    /// Runs the install script `name` in a new tab: Kel writes it to the temp
-    /// folder, and the tab's shell runs it once it's ready.
+    /// Runs the install script `name` in a new tab: Kel writes it to its own
+    /// folder (`setup::write_script`), and the tab's shell runs it once it's ready.
     fn install(&mut self, name: &str) {
         let Some(script) = setup::find(name) else {
             return;
         };
-        let path = match setup::write_to_temp(script) {
+        let path = match setup::write_script(script) {
             Ok(path) => path,
             Err(e) => {
-                self.set_status(Some(format!("can't write the {name} script: {e}")));
+                self.set_status(Some(format!("can't write the {name} script: {e:#}")));
                 return;
             }
         };

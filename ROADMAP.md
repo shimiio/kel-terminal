@@ -244,6 +244,14 @@ Each one gets tried on screen first. Alternates with stage 8: one feature, one l
       click on a tab opens its card too
 - [x] The projects' order in the sidebar: drag one, or Alt+↑↓; kept in `projects\order.txt`
       (new ones last, by name). The start screen stays by when they were used
+- [x] Less like malware to antivirus heuristics (Defender took Kel for
+      `Trojan:Win32/Bearfoos.A!ml` one day, 2026-11-21, one version of its signatures):
+      the exe says who made it (company, copyright, version, file name); the check of a
+      command gives PowerShell its script through its input, not a long command line;
+      install scripts run from Kel's folder (`scripts`), not Temp, with `RemoteSigned`,
+      not `Bypass`. Each release's kel.exe through VirusTotal (Bkav alone finds
+      "something" in any unsigned exe)
+  - Later: a signature (SignPath's free one for open source)
 - [x] Groups of projects in the sidebar: a group's name over its projects, those in none
       first ("PROJECTS"); the title says the group of the first line shown, scrolled.
       A project's group on its card (F2: ←→ the groups there, or a new one typed);

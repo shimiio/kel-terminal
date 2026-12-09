@@ -15,7 +15,7 @@
 //! gave (`examples/probe_ai.rs`): of 15 wrong ones 8 found, of 19 right ones
 //! none taken for wrong, 0.3 s a check.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -34,9 +34,11 @@ pub struct Finding {
 const PATIENCE: Duration = Duration::from_secs(6);
 
 /// The script. Its lines out: what's wrong, a tab, what there is instead.
-/// No double quotes in it: it goes to PowerShell as one argument, where a `"`
-/// would end it (a test checks). The command comes in `$env:KEL_CHECK`, as
-/// text: nothing here runs it.
+/// It goes to PowerShell through its input (`-Command -`), not as an argument:
+/// a hidden PowerShell with a long script in its command line is what malware
+/// looks like to an antivirus's heuristics. Read as if typed: no empty line
+/// inside a `{ }`, that would end it. No double quotes either (a test checks).
+/// The command comes in `$env:KEL_CHECK`, as text: nothing here runs it.
 const SCRIPT: &str = r#"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $tab = [char]9
@@ -93,9 +95,9 @@ fn check_within(
     // The tab's own PowerShell: `&&` is wrong in Windows' 5.1 and right in 7.
     let mut powershell = Command::new(crate::shell::split(shell).0);
     powershell
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
         .env("KEL_CHECK", command)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // Where the command would run: which parameters `Get-ChildItem` has
@@ -113,6 +115,15 @@ fn check_within(
     let Ok(mut child) = powershell.spawn() else {
         return Vec::new();
     };
+    // The script, then an empty line (its end, as typed), then no more input.
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(SCRIPT.as_bytes());
+        let _ = input.write_all(
+            b"
+
+",
+        );
+    }
     let Some(mut out) = child.stdout.take() else {
         return Vec::new();
     };
@@ -172,8 +183,38 @@ mod tests {
     }
 
     #[test]
-    fn the_script_has_no_double_quotes() {
+    fn the_script_reads_as_typed() {
+        // An empty line inside a `{ }` would end it early: none at all.
+        assert!(SCRIPT.trim().lines().all(|line| !line.trim().is_empty()));
         assert!(!SCRIPT.contains('"'));
+    }
+
+    /// PowerShell 7, where it's installed (CI has it): the script through its
+    /// input works there too, and `&&` is no error in it.
+    #[test]
+    fn pwsh_says_what_isn_t_there() {
+        let there = Command::new("pwsh")
+            .args(["-NoProfile", "-Command", "exit"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !there {
+            return;
+        }
+        let patience = Duration::from_secs(60);
+        let command = "Remove-Item -Name x && Rename-Object a b";
+        let found: Vec<String> = check_within("pwsh", None, command, patience)
+            .into_iter()
+            .map(|finding| finding.what)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "Remove-Item has no parameter -Name",
+                "There is no command Rename-Object here"
+            ]
+        );
     }
 
     #[test]

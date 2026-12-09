@@ -2,7 +2,9 @@
 //! shortcut (the window sets its own while Kel runs, see `App::update_icon`).
 //! Made from the logo's pixels (`src/logo.rs`), home's colors: change a letter
 //! there and the exe's icon follows. Also the file's details: "Kel" in Task
-//! Manager and in the file's properties.
+//! Manager, and in the file's properties who made it, under which license,
+//! its version (from Cargo.toml) and its name. An exe with none of them is one
+//! more thing antivirus heuristics count against it.
 
 // The logo's pixels, the same file Kel draws them from. Kel's other parts don't
 // come along: `logo.rs` needs none of them.
@@ -34,7 +36,19 @@ fn main() {
     resource
         .set_icon(ico.to_str().unwrap())
         .set("FileDescription", "Kel")
-        .set("ProductName", "Kel");
+        .set("ProductName", "Kel")
+        // As in LICENSE-MIT; no company: a person.
+        .set("CompanyName", "Pavlo Kasian")
+        .set(
+            "LegalCopyright",
+            "Copyright (c) 2026 Pavlo Kasian. MIT or Apache-2.0",
+        )
+        .set("OriginalFilename", "kel.exe")
+        .set("InternalName", "kel")
+        .set(
+            "Comments",
+            "A terminal with tabs and projects: github.com/shimiio/kel-terminal",
+        );
     resource.compile().unwrap();
 }
 

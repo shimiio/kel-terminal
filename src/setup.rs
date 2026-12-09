@@ -4,8 +4,14 @@
 //! like the icons. So kel.exe can run them anywhere, without the repository; and
 //! after a change to a script, the next build carries the new one.
 //!
-//! To run one, Kel writes it to a file in the temp folder and opens a new tab that
-//! runs it there: you see the command, what winget prints, and can answer questions.
+//! To run one, Kel writes it to a file in its own folder (`scripts`, next to the
+//! config) and opens a new tab that runs it there: you see the command, what
+//! winget prints, and can answer questions.
+//!
+//! Not from the temp folder, and not with `-ExecutionPolicy Bypass`: a program
+//! with no signature that drops a script into Temp and runs it past the policy
+//! is what malware does, to an antivirus's heuristics (Defender took Kel for
+//! `Trojan:Win32/Bearfoos.A!ml` once, a day, 2026-11-21).
 
 use crate::keys::Action;
 use crate::palette::Item;
@@ -72,11 +78,15 @@ pub fn palette_items() -> Vec<Item> {
         .collect()
 }
 
-/// Writes `script` to `%TEMP%\kel\<name>.ps1` (again each time: always this
-/// build's version), and returns where.
-pub fn write_to_temp(script: &Script) -> std::io::Result<PathBuf> {
-    let folder = std::env::temp_dir().join("kel");
-    std::fs::create_dir_all(&folder)?;
+/// Writes `script` to `scripts\<name>.ps1` in Kel's folder (again each time:
+/// always this build's version), and returns where.
+pub fn write_script(script: &Script) -> anyhow::Result<PathBuf> {
+    write_script_in(&crate::config::dir()?.join("scripts"), script)
+}
+
+/// `write_script`, into `folder`.
+fn write_script_in(folder: &Path, script: &Script) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
     let path = folder.join(format!("{}.ps1", script.name));
     std::fs::write(&path, script.text)?;
     Ok(path)
@@ -85,13 +95,15 @@ pub fn write_to_temp(script: &Script) -> std::io::Result<PathBuf> {
 /// The command that runs `script`, written at `path`, typed into a new tab. It
 /// works in PowerShell, pwsh and cmd alike.
 /// - `-NoProfile`: without your profile, so it starts fast and the same everywhere.
-/// - `-ExecutionPolicy Bypass`: Windows doesn't run `.ps1` files at all by default
-///   (the `Restricted` policy). Bypass is for this one run, nothing else changes.
+/// - `-ExecutionPolicy RemoteSigned`: Windows doesn't run `.ps1` files at all by
+///   default (the `Restricted` policy). RemoteSigned, for this one run, runs ones
+///   made on this computer, as Kel's are (only downloaded ones need a signature);
+///   nothing else changes. What Windows itself suggests, not Bypass.
 /// - Paths in quotes: a user name can have a space in it.
 /// - Its `args`; `THIS_EXE` is `exe`, the kel.exe that runs.
 pub fn command(script: &Script, path: &Path, exe: &Path) -> String {
     let mut command = format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+        "powershell -NoProfile -ExecutionPolicy RemoteSigned -File \"{}\"",
         path.display()
     );
     for arg in script.args {
@@ -139,10 +151,10 @@ mod tests {
             text: "",
             args: &[],
         };
-        let path = Path::new(r"C:\Users\Jo Ann\AppData\Local\Temp\kel\lazygit.ps1");
+        let path = Path::new(r"C:\Users\Jo Ann\AppData\Roaming\kel\scripts\lazygit.ps1");
         assert_eq!(
             command(&script, path, Path::new("kel.exe")),
-            r#"powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Jo Ann\AppData\Local\Temp\kel\lazygit.ps1""#
+            r#"powershell -NoProfile -ExecutionPolicy RemoteSigned -File "C:\Users\Jo Ann\AppData\Roaming\kel\scripts\lazygit.ps1""#
         );
     }
 
@@ -158,15 +170,35 @@ mod tests {
         let exe = Path::new(r"C:\Users\Jo Ann\Downloads\kel.exe");
         assert_eq!(
             command(&script, Path::new("kel.ps1"), exe),
-            r#"powershell -NoProfile -ExecutionPolicy Bypass -File "kel.ps1" -From "C:\Users\Jo Ann\Downloads\kel.exe" -NoMenu"#
+            r#"powershell -NoProfile -ExecutionPolicy RemoteSigned -File "kel.ps1" -From "C:\Users\Jo Ann\Downloads\kel.exe" -NoMenu"#
         );
     }
 
     #[cfg(windows)]
     #[test]
-    fn written_to_temp_as_it_is() {
+    fn written_as_it_is() {
+        let folder = std::env::temp_dir().join(format!("kel-test-scripts-{}", std::process::id()));
         let script = find("lazygit").unwrap();
-        let path = write_to_temp(script).unwrap();
+        let path = write_script_in(&folder, script).unwrap();
+        assert_eq!(path, folder.join("lazygit.ps1"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), script.text);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn nothing_past_the_policy() {
+        // Kel's command and its scripts: no Bypass anywhere.
+        let script = Script {
+            name: "x",
+            label: "",
+            hint: "",
+            text: "",
+            args: &[THIS_EXE],
+        };
+        let command = command(&script, Path::new("x.ps1"), Path::new("kel.exe"));
+        assert!(!command.contains("Bypass"), "{command}");
+        for script in SCRIPTS {
+            assert!(!script.text.contains("Bypass"), "{}", script.name);
+        }
     }
 }
